@@ -287,10 +287,8 @@ pub(crate) async fn run_http_attempts<C: BatchConnectionTrait + Send + Sync + 's
         && upstream_model
             .as_deref()
             .is_some_and(|model| request.attribution.model.as_deref() != Some(model));
-    let strip_thinking = super::thinking::enabled(&provider.entity.config, operation);
     let claude_compat = gproxy_protocol::adapt::generate::claude_compat::applies_to(operation);
-    let want_replay = strip_thinking
-        || claude_compat
+    let want_replay = claude_compat
         || provider
             .channel()
             .and_then(|channel| channel.claude_fallback())
@@ -302,7 +300,7 @@ pub(crate) async fn run_http_attempts<C: BatchConnectionTrait + Send + Sync + 's
         || !request_rules.body.is_empty();
     let (mut wire, replayable) =
         prepare::buffer_request(wire, want_replay, limits.max_request_body_bytes).await;
-    if (converting || remap_model || local || strip_thinking || claude_compat) && !replayable {
+    if (converting || remap_model || local || claude_compat) && !replayable {
         return Err(CoreError::Transform(TransformError::new(
             TransformErrorKind::Limit,
             "client.body",
@@ -338,9 +336,6 @@ pub(crate) async fn run_http_attempts<C: BatchConnectionTrait + Send + Sync + 's
         {
             wire.body = HttpBody::Bytes(Bytes::from(rewritten));
         }
-    }
-    if strip_thinking {
-        super::thinking::strip_request(operation.dialect, &mut wire);
     }
     if local {
         let mut response = convert::local::run(&request, &wire)?;

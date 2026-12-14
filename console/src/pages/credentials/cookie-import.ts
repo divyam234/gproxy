@@ -2,6 +2,11 @@
  * Cookie-Editor exports one session as many cookie rows, not many credentials.
  * An `accounts.google.com` export pasted after the AI Studio one belongs to the
  * same session and is merged into it.
+ *
+ * The ChatGPT import further down applies the same idea to chatgpt.com:
+ * a Cookie-Editor JSON array or Header export becomes the channel's
+ * `{"cookie": "name=value; …"}` secret, and several exports pasted one
+ * after another become several credentials (one account each).
  */
 export function parsePlaygroundCookie(input: string): Record<string, unknown> {
   const text = input.trim()
@@ -127,4 +132,110 @@ function mergeAccountCookies(sessions: Record<string, unknown>[]): Record<string
     pending = []
   }
   return pending.length ? [...merged, ...pending] : merged
+}
+
+/**
+ * ChatGPT (chatgpt.com) import, mirroring the Playground one above.
+ * The channel's secret is `{"cookie": "name=value; …"}` (see
+ * `channels/chatgpt/auth.rs`), so Cookie-Editor rows are joined into
+ * that string instead of kept as a `cookies` array, and `oai-did` is
+ * lifted into `device_id`. An export without the session-token cookie
+ * cannot log in and is rejected. Unlike Google, one chatgpt.com
+ * export is one account: there is no cross-domain fragment to merge,
+ * so each pasted export stays its own credential.
+ */
+const CHATGPT_SESSION_TOKEN = "__Secure-next-auth.session-token"
+
+const isChatgptSessionCookie = (name: string) => name === CHATGPT_SESSION_TOKEN || name.startsWith(`${CHATGPT_SESSION_TOKEN}.`)
+
+export function parseChatgptCookie(input: string): Record<string, unknown> {
+  const text = input.trim()
+  if (!text) throw new Error("Invalid cookie data")
+  if (/^[[{]/.test(text) && jsonValues(text).length > 1) {
+    const sessions = parseChatgptCookies(text)
+    if (sessions.length !== 1) throw new Error("Invalid cookie data")
+    return sessions[0]
+  }
+  return parseChatgptOne(text)
+}
+
+function parseChatgptOne(text: string): Record<string, unknown> {
+  let value: unknown = text
+  if (/^[[{"]/.test(text)) {
+    try { value = JSON.parse(text) }
+    catch { throw new Error("Invalid cookie JSON") }
+  }
+  if (typeof value === "string") return chatgptSecretFromCookie(value)
+  if (Array.isArray(value)) return chatgptSecretFromRows(value)
+  if (value !== null && typeof value === "object") {
+    const object = value as Record<string, unknown>
+    if (typeof object.cookie === "string") {
+      const fromCookie = chatgptSecretFromCookie(object.cookie)
+      return {
+        ...object,
+        cookie: fromCookie.cookie,
+        ...(object.device_id === undefined && fromCookie.device_id !== undefined ? { device_id: fromCookie.device_id } : {}),
+      }
+    }
+    if (Array.isArray(object.cookies)) {
+      const { cookies, ...rest } = object
+      return { ...chatgptSecretFromRows(cookies), ...rest }
+    }
+    if (typeof object.access_token === "string" && object.access_token.trim()) return object
+  }
+  throw new Error("Invalid cookie data")
+}
+
+function chatgptSecretFromRows(rows: unknown[]): Record<string, unknown> {
+  if (!rows.length || !rows.every(item => item !== null && typeof item === "object" && typeof (item as { name?: unknown }).name === "string" && (item as { name: string }).name.trim() && typeof (item as { value?: unknown }).value === "string")) {
+    throw new Error("Invalid Cookie-Editor export")
+  }
+  const byName = new Map<string, string>()
+  for (const row of rows as { name: string, value: string }[]) byName.set(row.name.trim(), row.value)
+  if (![...byName.keys()].some(isChatgptSessionCookie)) throw new Error("Invalid cookie data")
+  const secret: Record<string, unknown> = { cookie: [...byName.entries()].map(([name, value]) => `${name}=${value}`).join("; ") }
+  const deviceId = byName.get("oai-did")
+  if (deviceId) secret.device_id = deviceId
+  return secret
+}
+
+function chatgptSecretFromCookie(raw: string): Record<string, unknown> {
+  const cookie = raw.replace(/^cookie:\s*/i, "").trim()
+  if (!cookie || /[\r\n]/.test(cookie)) throw new Error("Invalid cookie header")
+  // A bare session token stands for the session-token cookie, exactly
+  // as the channel's cookie normalizer treats it.
+  if (!cookie.includes("=") && !cookie.includes(";") && !/\s/.test(cookie)) return { cookie: `${CHATGPT_SESSION_TOKEN}=${cookie}` }
+  const byName = new Map<string, string>()
+  for (const pair of cookie.split(";")) {
+    const trimmed = pair.trim()
+    if (!trimmed) continue
+    const at = trimmed.indexOf("=")
+    if (at <= 0) throw new Error("Invalid cookie header")
+    byName.set(trimmed.slice(0, at).trim(), trimmed.slice(at + 1).trim())
+  }
+  if (![...byName.keys()].some(isChatgptSessionCookie)) throw new Error("Invalid cookie data")
+  const secret: Record<string, unknown> = { cookie: [...byName.entries()].map(([name, value]) => `${name}=${value}`).join("; ") }
+  const deviceId = byName.get("oai-did")
+  if (deviceId) secret.device_id = deviceId
+  return secret
+}
+
+/**
+ * Several ChatGPT sessions at once: Cookie-Editor exports pasted one
+ * after another, a JSON array of exports, or one Cookie header per
+ * line. A single export is one session (one account).
+ */
+export function parseChatgptCookies(input: string): Record<string, unknown>[] {
+  const text = input.trim()
+  if (!text) return []
+  if (!/^[[{"]/.test(text)) {
+    return text.split(/\r?\n/).map(line => line.trim()).filter(line => line && !line.startsWith("#")).map(parseChatgptOne)
+  }
+  const sessions: unknown[] = []
+  for (const value of jsonValues(text)) {
+    const row = (item: unknown) => item !== null && typeof item === "object" && !Array.isArray(item) && "name" in item && "value" in item
+    if (Array.isArray(value) && value.length && !value.every(row)) sessions.push(...value)
+    else sessions.push(value)
+  }
+  return sessions.map(session => parseChatgptOne(typeof session === "string" ? session : JSON.stringify(session)))
 }

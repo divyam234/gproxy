@@ -135,7 +135,6 @@
     "select": "選擇供應商"
   },
   "providerConfig": {
-    "forward_thinking": "傳遞思考區塊",
     "account_type": "帳號類型",
     "agent_intent": "Agent 用途",
     "allowed_headers": "允許轉送的請求標頭",
@@ -211,6 +210,11 @@
     "timezone": "時區",
     "title": "應用名稱",
     "token_url": "令牌位址",
+    "mode": "模式",
+    "modeTemporary": "暫時",
+    "modeProject": "專案（預設）",
+    "modeUnsupported": "請選擇專案或暫時模式。一般模式與舊版 temporary_chat 選項已不再支援。",
+    "unpersonalized": "不使用個人化（不使用帳號記憶）",
     "usage_accounting": "上游費用統計",
     "usage_base_url": "用量查詢位址"
   },

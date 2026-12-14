@@ -135,7 +135,6 @@
     "select": "Select a provider"
   },
   "providerConfig": {
-    "forward_thinking": "Forward thinking blocks",
     "account_type": "Account type",
     "agent_intent": "Agent intent",
     "allowed_headers": "Allowed headers",
@@ -211,6 +210,11 @@
     "timezone": "Timezone",
     "title": "Title",
     "token_url": "Token url",
+    "mode": "Mode",
+    "modeTemporary": "Temporary",
+    "modeProject": "Project (default)",
+    "modeUnsupported": "Choose Project or Temporary. Normal mode and the legacy temporary_chat option are no longer supported.",
+    "unpersonalized": "Unpersonalized (no account memory)",
     "usage_accounting": "Usage accounting",
     "usage_base_url": "Usage base url"
   },

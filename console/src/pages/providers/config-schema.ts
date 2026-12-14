@@ -42,7 +42,22 @@ export function controlFor(field: ConfigKey): ControlKind {
 }
 
 export function booleanDefault(name: string) {
-  return ["forward_thinking", "usage_accounting", "normalize_service_tier", "synthesize_cli_identity"].includes(name)
+  // Keys whose backend default is true: the switch must show the
+  // effective value even while the config key itself is unset (and
+  // therefore omitted on save, letting the backend default apply).
+  return [
+    "usage_accounting",
+    "normalize_service_tier",
+    "synthesize_cli_identity",
+    "unpersonalized",
+  ].includes(name)
+}
+
+export function chatgptMode(config: ConfigObject): "project" | "temporary" | undefined {
+  if (config.temporary_chat !== undefined) return undefined
+  if (config.mode === undefined) return "project"
+  const mode = typeof config.mode === "string" ? config.mode.trim() : ""
+  return mode === "project" || mode === "temporary" ? mode : undefined
 }
 
 export function setConfigValue(config: ConfigObject, name: string, value: unknown): ConfigObject {

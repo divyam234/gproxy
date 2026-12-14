@@ -378,7 +378,7 @@ export function ConfigControl({
       <Textarea
         id={id}
         value={String(value ?? "")}
-        rows={4}
+        rows={field.name === "prompt" ? 4 : 8}
         onChange={(e) => onChange(e.target.value === "" ? undefined : e.target.value)}
       />
     )

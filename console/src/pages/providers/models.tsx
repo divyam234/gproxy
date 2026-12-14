@@ -72,7 +72,7 @@ export function ProviderModels({ provider }: { provider: ProviderDto }) {
     {toggle.error || remove.error || probe.error ? <ErrorNotice error={toggle.error || remove.error || probe.error} /> : null}
     {probe.data ? <div className="rounded-lg border p-3 text-sm"><p>{probe.data.ok ? t("modelUI.testOk") : probe.data.error} · {probe.data.latencyMs} ms · {probe.data.credentialLabel ?? "—"}</p>{probe.data.reply ? <p className="whitespace-pre-wrap">{probe.data.reply}</p> : null}</div> : null}
     <QueryState isPending={list.isPending} error={list.error}><DataTable paginate={false} rows={rows} rowKey={r => r.id} empty={<EmptyNotice title={t("state.emptyTitle")} />} columns={[
-      { key: "upstreamName", className: "max-w-52", cell: r => <ModelIdentity name={r.upstreamName} /> },
+      { key: "upstreamName", className: "max-w-52", cell: r => <ModelIdentity name={r.upstreamName} sub={r.modelId && r.modelId !== r.upstreamName ? r.modelId : undefined} /> },
       { key: "limits", header: t("catalog.limits"), cell: r => <ModelLimits metadata={object(r.metadata)} /> },
       { key: "capabilities", className: "max-w-36", header: t("catalog.capabilities"), cell: r => <div className="flex flex-col gap-1.5"><ModelCapabilities metadata={object(r.metadata)} />{Array.isArray(object(r.metadata).variants) && (object(r.metadata).variants as unknown[]).length > 0 ? <Badge variant="outline">{t("providers.models.variants")} +{(object(r.metadata).variants as unknown[]).length}</Badge> : null}</div> },
       { key: "price", header: t("providers.models.pricing"), cell: r => priced(r) ? <Badge variant="secondary">{t("providers.models.priced")}</Badge> : <span className="text-muted-foreground">—</span> },

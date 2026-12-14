@@ -18,12 +18,6 @@ use gproxy_protocol::capability::{
 };
 use gproxy_protocol::connection::Bytes;
 use gproxy_protocol::{Dialect, HttpBody, Operation, OperationKey, WireRequest, WireResponse};
-#[cfg(any(
-    feature = "claudecode",
-    feature = "claudeweb",
-    feature = "codex",
-    feature = "custom"
-))]
 use http::{HeaderMap, Method, StatusCode};
 use serde_json::{Value, json};
 

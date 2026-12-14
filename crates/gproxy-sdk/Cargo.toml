@@ -18,6 +18,7 @@ playground = ["gproxy-channel/playground"]
 antigravity = ["gproxy-channel/antigravity", "gproxy-client/wreq"]
 aws_bedrock = ["gproxy-channel/aws_bedrock"]
 azure = ["gproxy-channel/azure"]
+chatgpt = ["gproxy-channel/chatgpt", "gproxy-client/wreq"]
 claudeapi = ["gproxy-channel/claudeapi"]
 claudecode = ["gproxy-channel/claudecode", "gproxy-client/wreq"]
 claudeweb = ["gproxy-channel/claudeweb", "gproxy-client/wreq"]
@@ -58,6 +59,7 @@ channels = [
     "antigravity",
     "aws_bedrock",
     "azure",
+    "chatgpt",
     "claudeapi",
     "claudecode",
     "claudeweb",

@@ -9,6 +9,8 @@ repository.workspace = true
 
 [features]
 default = ["embedded-console"]
+# Mount the ChatGPT-facing MCP endpoint over the chatgpt channel's bridge.
+chatgpt-bridge = ["gproxy-channel/chatgpt"]
 embedded-console = ["dep:rust-embed"]
 # Build-time documentation export; absent from normal host builds.
 documentation = ["dep:utoipa", "dep:schemars", "dep:syn", "gproxy-app/schema"]

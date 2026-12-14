@@ -3,8 +3,8 @@ import { useTranslation } from "react-i18next"
 import { Badge } from "@/components/ui/badge"
 import { Card, CardContent, CardFooter, CardHeader, CardTitle } from "@/components/ui/card"
 
-export function ModelIdentity({ name }: { name: string }) {
-  return <div className="truncate py-1 font-mono text-sm font-medium" title={name}>{name}</div>
+export function ModelIdentity({ name, sub }: { name: string; sub?: string }) {
+  return <div className="truncate py-1 font-mono text-sm font-medium" title={name}>{name}{sub ? <div className="truncate text-xs font-normal text-muted-foreground" title={sub}>→ {sub}</div> : null}</div>
 }
 
 export function ModelLimits({ metadata }: { metadata: Record<string, unknown> }) {

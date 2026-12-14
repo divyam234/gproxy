@@ -7,7 +7,7 @@ use gproxy_protocol::capability::StateStore;
 use gproxy_protocol::{
     Dialect, HttpBody, Operation, OperationKey, WireResponse,
     adapt::generate::{
-        GenerationIdentity, GenerationOutcome, GenerationProgress, GenerationStateAccess,
+        Endpoint, GenerationIdentity, GenerationOutcome, GenerationProgress, GenerationStateAccess,
         chat_claude::{ChatViaClaude, ClaudeViaChat},
         chat_gemini::{ChatViaGemini, GeminiViaChat},
         chat_responses::{ChatReturnFacts, ChatViaResponses, ResponsesViaChat},
@@ -351,6 +351,29 @@ macro_rules! drive {
     }};
 }
 
+/// Inbound client headers ride the converted upstream request: channels
+/// key per-session state (threading, harness detection) on them. Hop-by-hop
+/// and credential headers are left to the channel/host to set itself.
+fn forward_headers(mut endpoint: Endpoint, source: &http::HeaderMap) -> Endpoint {
+    for (name, value) in source {
+        if matches!(
+            name.as_str(),
+            "authorization"
+                | "cookie"
+                | "host"
+                | "connection"
+                | "content-length"
+                | "content-encoding"
+                | "transfer-encoding"
+                | "content-type"
+        ) {
+            continue;
+        }
+        endpoint.headers.append(name.clone(), value.clone());
+    }
+    endpoint
+}
+
 /// One incremental generation for `client -> target`: prepare the streaming
 /// edge with continuation state, POST once, and hand back a client-dialect
 /// stream that is driven chunk by chunk; the request settles when it ends.
@@ -391,7 +414,10 @@ async fn invoke_stream<H: Host>(call: &Call<'_, H>) -> Result<Converted, Transfo
         operation: Operation::StreamGenerateContent,
         dialect: target,
     };
-    let endpoint = crate::generate_endpoint(target, &state.target.model, true)?;
+    let endpoint = forward_headers(
+        crate::generate_endpoint(target, &state.target.model, true)?,
+        call.request.headers,
+    );
     let identities = GenerationIdentity::new(namespace(), namespace(), client, target)?;
     let stream_target = StreamTarget {
         endpoint,
@@ -403,7 +429,10 @@ async fn invoke_stream<H: Host>(call: &Call<'_, H>) -> Result<Converted, Transfo
 
     if candidate_count(client, body) >= 2 {
         let fanout_target = FanoutTarget {
-            endpoint: crate::generate_endpoint(target, &model, true)?,
+            endpoint: forward_headers(
+                crate::generate_endpoint(target, &model, true)?,
+                call.request.headers,
+            ),
             options: fanout_options(client),
         };
         let client_framing = settings.client_framing;
@@ -971,7 +1000,10 @@ async fn invoke_complete<H: Host>(
         operation: Operation::GenerateContent,
         dialect: target,
     };
-    let endpoint = crate::generate_endpoint(target, &state.target.model, false)?;
+    let endpoint = forward_headers(
+        crate::generate_endpoint(target, &state.target.model, false)?,
+        call.request.headers,
+    );
     if client == target {
         return Box::pin(invoke_native_complete(call, completion)).await;
     }

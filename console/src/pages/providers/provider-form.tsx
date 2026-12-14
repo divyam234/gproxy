@@ -11,10 +11,11 @@ import { ErrorNotice } from "@/components/state"
 import { Button } from "@/components/ui/button"
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { ConfigControl } from "@/pages/providers/config-controls"
-import { controlFor, setConfigValue, configPlaceholder, type ConfigObject } from "@/pages/providers/config-schema"
+import { chatgptMode, controlFor, setConfigValue, configPlaceholder, type ConfigObject } from "@/pages/providers/config-schema"
 
 export type ProviderFormProps = {
   catalog: Array<ChannelDescriptor>
@@ -52,14 +53,25 @@ export function ProviderForm({ catalog, provider, onSubmit, pending, error, onCa
   const baseUrlKey = configKeys.find((field) => field.name === "base_url")
   const hiddenKeys = ["user_agent", "client_id", "client_secret", "oauth_client_id", "sso_client_id", "sso_client_secret", ...(["antigravity", "geminicli"].includes(channel) ? ["project_id"] : [])]
   const config = Object.fromEntries(Object.entries(configs[channel] ?? {}).filter(([key]) => !hiddenKeys.includes(key)))
-  const fields = configKeys.filter((field) => field.name !== "base_url" && !hiddenKeys.includes(field.name))
+  const chatgpt = channel === "chatgpt"
+  const chatMode = chatgptMode(config)
+  const fields = configKeys.filter((field) =>
+    field.name !== "base_url" && !hiddenKeys.includes(field.name) &&
+    !(chatgpt && field.name === "mode")
+  )
   const change = (key: string, value: unknown) =>
     setConfigs((previous) => ({
       ...previous,
-      [channel]: setConfigValue(previous[channel] ?? {}, key, value),
+      [channel]: setConfigValue(
+        chatgpt && key === "mode"
+          ? setConfigValue(previous[channel] ?? {}, "temporary_chat", undefined)
+          : previous[channel] ?? {},
+        key, value,
+      ),
     }))
   const submit = (event: FormEvent) => {
     event.preventDefault()
+    if (chatgpt && chatMode === undefined) return
     onSubmit({
       name: name.trim(),
       displayName: displayName.trim() || null,
@@ -130,6 +142,19 @@ export function ProviderForm({ catalog, provider, onSubmit, pending, error, onCa
         </Field>}
       </FieldGroup>
       <FieldGroup key={channel} className="grid gap-5 border-t pt-6 sm:grid-cols-2">
+        {chatgpt && (
+          <Field>
+            <FieldLabel htmlFor={`${id}-mode`}>{t("providerConfig.mode")}</FieldLabel>
+            <Select value={chatMode ?? ""} onValueChange={(next) => change("mode", next)}>
+              <SelectTrigger id={`${id}-mode`} className="w-full"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="project">{t("providerConfig.modeProject")}</SelectItem>
+                <SelectItem value="temporary">{t("providerConfig.modeTemporary")}</SelectItem>
+              </SelectContent>
+            </Select>
+            {chatMode === undefined && <FieldDescription>{t("providerConfig.modeUnsupported")}</FieldDescription>}
+          </Field>
+        )}
         {fields.map((field) => (
           <Field
             key={`${field.name}-${resets[field.name] ?? 0}`}
@@ -173,7 +198,7 @@ export function ProviderForm({ catalog, provider, onSubmit, pending, error, onCa
             {t("actions.cancel")}
           </Button>
         ) : null}
-        <Button type="submit" disabled={pending}>
+        <Button type="submit" disabled={pending || (chatgpt && chatMode === undefined)}>
           {provider ? t("actions.save") : t("actions.create")}
         </Button>
       </div>

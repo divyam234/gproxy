@@ -53,6 +53,7 @@
     "invalidJson": "JSON 格式不正确，请检查后重试。",
     "credentialSecretHint": "API Key 认证可直接粘贴单个密钥，也可填写 JSON；其他认证方式请填写 JSON。",
     "playgroundSecretHint": "在 aistudio.google.com 登录后，用 Cookie-Editor 导出 JSON 或 Header 并粘贴到这里。导出前先打开一次 www.google.com，否则 GPROXY 无法轮换会话 Cookie。浏览器中登录了多个 Google 账号时，每个账号保存为一个凭证，并以邮箱和订阅等级命名。只导入其中一个账号时，可使用 {\"cookies\": [...], \"auth_user\": \"1\"}。",
+    "chatgptSecretHint": "请登录 chatgpt.com，在 chatgpt.com 标签页用 Cookie-Editor 导出 JSON 或 Header 并粘贴到这里。必须包含 __Secure-next-auth.session-token Cookie。依次粘贴多个导出可导入多个账号，每个账号生成一个凭证。",
     "unset": "继承",
     "required": "请填写此必填项。",
     "supported": "是否支持",

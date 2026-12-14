@@ -6,7 +6,7 @@ import type { CredentialDto } from "@/generated/sdk"
 import { useConsoleContext } from "@/capability/session"
 import type { CollectionProps } from "@/pages/identity/collection"
 import { credentialFields } from "@/pages/providers/fields"
-import { parsePlaygroundCookie } from "./cookie-import"
+import { parseChatgptCookie, parsePlaygroundCookie } from "./cookie-import"
 import { RecordDialog, RecordEditor, type FormField } from "@/components/record-form"
 import { ErrorNotice } from "@/components/state"
 import { ownerColumns, ownerValue, useOwnerChoices } from "./ownership"
@@ -46,6 +46,10 @@ export function CredentialForm({ providerId, channel, credentialKinds, paidUsage
   if (channel === "playground") {
     secretField.description = t("form.playgroundSecretHint")
     secretField.parse = parsePlaygroundCookie
+  }
+  if (channel === "chatgpt") {
+    secretField.description = t("form.chatgptSecretHint")
+    secretField.parse = parseChatgptCookie
   }
   if (supportsPaidUsage) fields.splice(1, 0, {
     name: "allowPaidUsage", kind: "switch", defaultChecked: false,

@@ -1,8 +1,20 @@
 import { describe, expect, it } from "vitest"
-import { configPlaceholder, setConfigValue } from "@/pages/providers/config-schema"
+import { booleanDefault, chatgptMode, configPlaceholder, setConfigValue } from "@/pages/providers/config-schema"
 import type { ConfigKey } from "@/generated/sdk"
 
 describe("provider configuration controls", () => {
+  it("defaults ChatGPT to managed projects and allows only the two supported modes", () => {
+    expect(chatgptMode({})).toBe("project")
+    expect(chatgptMode({ mode: "project" })).toBe("project")
+    expect(chatgptMode({ mode: " temporary " })).toBe("temporary")
+    for (const mode of ["normal", "persistent", "", "unknown"]) {
+      expect(chatgptMode({ mode })).toBeUndefined()
+    }
+    expect(chatgptMode({ temporary_chat: true })).toBeUndefined()
+    expect(chatgptMode({ temporary_chat: false })).toBeUndefined()
+    const migrated = setConfigValue(setConfigValue({ mode: "normal", temporary_chat: false }, "temporary_chat", undefined), "mode", "project")
+    expect(chatgptMode(migrated)).toBe("project")
+  })
   it("updates one field while preserving unedited configuration", () => {
     const original = {
       headers: { "x-request": "keep" },

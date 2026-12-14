@@ -12,7 +12,6 @@ mod native;
 pub(crate) mod prepare;
 mod rejection;
 mod stream;
-mod thinking;
 mod websocket;
 
 pub(crate) use attempt::reject_when_over_budget as check_budget;

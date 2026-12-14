@@ -45,6 +45,7 @@ channels! {
     "antigravity" => antigravity, antigravity::Antigravity;
     "aws_bedrock" => aws_bedrock, aws_bedrock::AwsBedrock;
     "azure" => azure, azure::Azure;
+    "chatgpt" => chatgpt, chatgpt::ChatGpt;
     "claudeapi" => claudeapi, claudeapi::Claudeapi;
     "claudecode" => claudecode, claudecode::Claudecode;
     "claudeweb" => claudeweb, claudeweb::ClaudeWeb::new();
@@ -88,6 +89,7 @@ channels! {
     feature = "antigravity",
     feature = "aws_bedrock",
     feature = "azure",
+    feature = "chatgpt",
     feature = "claudeapi",
     feature = "codex",
     feature = "commandcode",

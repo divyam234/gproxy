@@ -24,11 +24,11 @@ function identity(secret: Record<string, unknown>): string {
 }
 
 /** Parse locally: neither malformed input nor secret values enter error messages. */
-export function parseBulkCredentials(input: string, format: BulkFormat) {
+export function parseBulkCredentials(input: string, format: BulkFormat, parseCookies: (input: string) => Record<string, unknown>[] = parsePlaygroundCookies) {
   const entries: { value: unknown; source: number }[] = []
   const errors: BulkError[] = []
   if (format === "cookies") {
-    try { parsePlaygroundCookies(input).forEach((value, index) => entries.push({ value, source: index + 1 })) }
+    try { parseCookies(input).forEach((value, index) => entries.push({ value, source: index + 1 })) }
     catch { errors.push({ source: 1, code: "invalidSecret" }) }
   } else if (format === "tokens") {
     input.split(/\r?\n/).forEach((line, index) => {

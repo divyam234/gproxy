@@ -22,6 +22,7 @@
 //! | `/admin/api/*` | the operator surface, one `MethodRouter` per operation |
 //! | `/admin/api/update` | self-update, **only when the host supplied an [`UpdateService`]** |
 //! | `/portal/api/*` | the end user's surface, plus `login` and `logout` |
+//! | `/mcp/{token}` | ChatGPT-facing MCP endpoint (token is the credential) |
 //! | everything else | [`ingress`], in the order that module documents |
 //!
 //! The management surfaces are explicit routes rather than a hand-rolled path
@@ -62,6 +63,8 @@
 //! one. [`response::CancelOnDrop`] has the whole rule.
 
 pub mod admin;
+#[cfg(feature = "chatgpt-bridge")]
+pub mod chatgpt_bridge;
 pub mod console;
 #[cfg(feature = "documentation")]
 pub mod documentation;
@@ -236,7 +239,7 @@ pub fn router<C>(state: HostState<C>) -> Router
 where
     C: BatchConnectionTrait + Send + Sync + 'static,
 {
-    Router::new()
+    let router = Router::new()
         .route(
             "/robots.txt",
             get(|| async { "User-agent: *\nDisallow: /\n" }),
@@ -248,7 +251,13 @@ where
             get(publication::<C>),
         )
         .nest("/admin/api", admin::router(state.clone()))
-        .nest("/portal/api", portal::router(state.clone()))
+        .nest("/portal/api", portal::router(state.clone()));
+    // ChatGPT-facing MCP endpoint (`/mcp/{token}`): token-in-path is the
+    // credential, so this sits ahead of the authenticated data-plane
+    // fallback by design. Only in builds that compile the chatgpt channel.
+    #[cfg(feature = "chatgpt-bridge")]
+    let router = router.merge(chatgpt_bridge::routes());
+    router
         .fallback(ingress::handle::<C>)
         // Applied after the routes so it covers the fallback too. A body
         // larger than this is refused before it is buffered, which is the

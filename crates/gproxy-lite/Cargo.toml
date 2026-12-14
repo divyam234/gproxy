@@ -32,6 +32,7 @@ all-channels = [
     "gproxy-channel/xai",
     "gproxy-channel/antigravity",
     "gproxy-channel/aws_bedrock",
+    "gproxy-channel/chatgpt",
     "gproxy-channel/claudecode",
     "gproxy-channel/claudeweb",
     "gproxy-channel/cline",

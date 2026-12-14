@@ -47,12 +47,7 @@ pub struct ChannelCapabilities {
 /// Read from the `config` JSON for every channel, by the host rather than by
 /// the channel itself: `credential_strategy` selects among the provider's
 /// credentials, `allowed_headers` adds to the global and channel header sets.
-pub const HOST_CONFIG_KEYS: [ConfigKey; 3] = [
-    ConfigKey::optional(
-        "forward_thinking",
-        ConfigKeyKind::Bool,
-        "Forward thinking blocks from request history. Defaults to true; disabling removes reasoning content and signatures without disabling model thinking.",
-    ),
+pub const HOST_CONFIG_KEYS: [ConfigKey; 2] = [
     ConfigKey::optional(
         "credential_strategy",
         ConfigKeyKind::String,

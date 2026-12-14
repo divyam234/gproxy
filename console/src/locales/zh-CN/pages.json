@@ -135,7 +135,6 @@
     "select": "选择供应商"
   },
   "providerConfig": {
-    "forward_thinking": "传递思考块",
     "account_type": "账号类型",
     "agent_intent": "Agent 用途",
     "allowed_headers": "允许转发的请求头",
@@ -211,6 +210,11 @@
     "timezone": "时区",
     "title": "应用名称",
     "token_url": "令牌地址",
+    "mode": "模式",
+    "modeTemporary": "临时",
+    "modeProject": "项目（默认）",
+    "modeUnsupported": "请选择项目或临时模式。普通模式和旧版 temporary_chat 选项已不再支持。",
+    "unpersonalized": "不使用个性化（不使用账号记忆）",
     "usage_accounting": "上游费用统计",
     "usage_base_url": "用量查询地址"
   },

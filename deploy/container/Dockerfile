@@ -8,6 +8,10 @@ RUN corepack enable
 COPY console/package.json console/pnpm-lock.yaml ./
 RUN pnpm install --frozen-lockfile
 COPY console/ ./
+COPY distribution/mobile/privacy/ /source/distribution/mobile/privacy/
+COPY LICENSE /source/LICENSE
+COPY crates/gproxy-tokenizer/assets/tokenizers/LICENSE /source/crates/gproxy-tokenizer/assets/tokenizers/LICENSE
+COPY crates/gproxy-tokenizer/THIRD_PARTY_NOTICES.md /source/crates/gproxy-tokenizer/THIRD_PARTY_NOTICES.md
 RUN GPROXY_BUILD_HASH="$GPROXY_BUILD_HASH" pnpm build
 
 FROM scratch AS console-dist
@@ -23,16 +27,16 @@ ARG GPROXY_BUILD_HASH
 ARG GPROXY_INSTALLATION_KIND=container
 WORKDIR /source
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends clang cmake libclang-dev \
+    && apt-get install -y --no-install-recommends clang cmake libclang-dev golang-go \
     && rm -rf /var/lib/apt/lists/*
 COPY . .
 COPY --from=console /source/console/dist/ crates/gproxy-host-axum/assets/web/
-RUN test -n "$GPROXY_UPDATE_PUBKEY" \
-    && test "$(printf '%s' "$GPROXY_UPDATE_PUBKEY" | base64 -d | wc -c)" -eq 32 \
-    && CARGO_NET_OFFLINE="$CARGO_NET_OFFLINE" GPROXY_UPDATE_PUBKEY="$GPROXY_UPDATE_PUBKEY" \
+# Container updates are delivered by replacing the image, not the binary updater.
+RUN unset GPROXY_UPDATE_PUBKEY \
+    && CARGO_NET_OFFLINE="$CARGO_NET_OFFLINE" \
     GPROXY_BUILD_VERSION="$GPROXY_BUILD_VERSION" GPROXY_BUILD_CHANNEL="$GPROXY_BUILD_CHANNEL" \
     GPROXY_BUILD_HASH="$GPROXY_BUILD_HASH" GPROXY_INSTALLATION_KIND="$GPROXY_INSTALLATION_KIND" \
-    cargo build --locked --release --package gproxy-host-axum --bin gproxy
+    cargo build --locked --release --package gproxy --bin gproxy
 
 FROM docker.io/library/debian:trixie-20261005-slim@sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f
 
@@ -43,13 +47,21 @@ LABEL org.opencontainers.image.version="$GPROXY_VERSION" \
       org.opencontainers.image.source="https://github.com/LeenHawk/gproxy"
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates \
+    && apt-get install -y --no-install-recommends ca-certificates curl \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --system gproxy \
     && useradd --system --gid gproxy --home-dir /var/lib/gproxy gproxy \
     && install -d -o gproxy -g gproxy /var/lib/gproxy
 
 COPY --from=builder /source/target/release/gproxy /usr/local/bin/gproxy
+
+# cloudflared: runs auto-created static tunnels per harness (see the
+# chatgpt channel's mcp_cf_token/mcp_cf_domain config). Latest release
+# binary for the target arch; verified by executing it.
+ARG TARGETARCH
+RUN curl -fsSL -o /usr/local/bin/cloudflared "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-${TARGETARCH}" \
+    && chmod +x /usr/local/bin/cloudflared \
+    && /usr/local/bin/cloudflared --version
 
 USER gproxy
 EXPOSE 8787

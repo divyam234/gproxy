@@ -71,9 +71,7 @@ scope 与供应商隔离，空闲 TTL 为 24 小时。两种亲和策略在没�
 阻断及无权限的凭证不参与选择，不再提供独立的供应商 `session_affinity` 开关。
 详见[会话识别与选择](../../design/session-identity.md)。
 
-所有渠道均提供供应商配置 `forward_thinking`（默认 `true`，Console 中为“传递思考块”）。
-设为 `false` 后，在协议转换和发送上游前，移除 Claude、Responses（含 WebSocket）、Chat、
-Gemini 请求历史中的思考块及签名，保留正文和工具数据，也保留本次生成的思考参数。
+请求历史中的思考块及签名始终转发；不再提供在协议转换和发送上游前移除它们的供应商开关。
 
 ## 公开 API
 

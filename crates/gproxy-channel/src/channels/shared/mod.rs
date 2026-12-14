@@ -65,6 +65,7 @@ pub(crate) mod services_common;
 /// channels that wait between upstream retries.
 #[cfg(any(
     feature = "antigravity",
+    feature = "chatgpt",
     feature = "claudecode",
     feature = "geminicli",
     feature = "grokbuild",

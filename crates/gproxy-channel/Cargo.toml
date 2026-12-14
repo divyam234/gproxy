@@ -53,6 +53,25 @@ aws_bedrock = [
 # Azure OpenAI and the Anthropic models Azure AI Foundry hosts beside them:
 # an API key on the v1 or the deployment-scoped surface, no login, no refresh.
 azure = ["dep:base64", "dep:image"]
+# ChatGPT Web (chatgpt.com browser session): cookie exchange at
+# /api/auth/session, sentinel PoW + __cf_bm warmup, /f/conversation turns
+# (inline SSE-v1 and the conduit WebSocket handoff for thinking/deep
+# research), files-API image upload/download for image gen/edit.
+chatgpt = [
+    "dep:async-stream",
+    "dep:jsonschema",
+    "dep:base64",
+    "dep:futures-util",
+    "dep:getrandom",
+    "dep:sha3",
+    "dep:web-time",
+    "dep:tokio",
+    "dep:gloo-timers",
+]
+# chatgpt plus the wreq client backend, for the chatgpt_live example
+# (drives the channel against real chatgpt.com). Pulls BoringSSL, whose
+# build needs clang + go.
+chatgpt-live = ["chatgpt", "gproxy-client/wreq"]
 # API-key upstreams speaking one or more native dialects verbatim.
 custom = []
 # Cloudflare AI Gateway over the Cloudflare REST API: a per-credential account
@@ -264,6 +283,8 @@ workbuddy = [
 xai = ["dep:futures-util"]
 
 [dependencies]
+async-stream = { version = "0.3", optional = true }
+jsonschema = { version = "0.40", optional = true, default-features = false }
 image = { workspace = true, optional = true }
 schemars = { workspace = true, optional = true }
 p256 = { workspace = true, optional = true }
@@ -284,6 +305,7 @@ rust_decimal.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2 = { workspace = true, optional = true }
+sha3 = { workspace = true, optional = true }
 sha1 = { version = "0.11", optional = true }
 xxhash-rust = { workspace = true, optional = true }
 thiserror.workspace = true
