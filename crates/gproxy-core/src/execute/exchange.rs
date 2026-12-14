@@ -377,11 +377,16 @@ impl Exchange {
 pub(crate) struct ObservedClient {
     inner: Arc<dyn OutboundClient>,
     exchange: Arc<Exchange>,
+    cancellation_detached: Arc<AtomicBool>,
 }
 
 impl ObservedClient {
     pub fn new(inner: Arc<dyn OutboundClient>, exchange: Arc<Exchange>) -> Self {
-        Self { inner, exchange }
+        Self {
+            inner,
+            exchange,
+            cancellation_detached: Arc::new(AtomicBool::new(false)),
+        }
     }
 }
 
@@ -443,13 +448,23 @@ impl OutboundClient for ObservedClient {
             let framing = response_framing(exchange.context.operation, &response.headers);
             let status = response.status;
             let headers = response.headers.clone();
-            let body = observed_body(exchange, response.body, framing, status);
+            let body = observed_body(
+                exchange,
+                response.body,
+                framing,
+                status,
+                self.cancellation_detached.clone(),
+            );
             Ok(WireResponse {
                 status,
                 headers,
                 body: HttpBody::Stream(body),
             })
         })
+    }
+
+    fn detach_cancellation(&self) {
+        self.cancellation_detached.store(true, Ordering::Release);
     }
 
     fn connect<'b>(
@@ -493,7 +508,13 @@ impl OutboundClient for ObservedClient {
                     });
                     let status = response.status;
                     let headers = response.headers.clone();
-                    let body = observed_body(self.exchange.clone(), response.body, None, status);
+                    let body = observed_body(
+                        self.exchange.clone(),
+                        response.body,
+                        None,
+                        status,
+                        self.cancellation_detached.clone(),
+                    );
                     Ok(UpstreamConnection::Rejected(WireResponse {
                         status,
                         headers,

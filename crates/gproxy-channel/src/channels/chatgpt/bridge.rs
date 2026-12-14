@@ -49,6 +49,9 @@ pub struct BridgeCtx {
     pub completed_calls: HashSet<String>,
     pub completed_outputs: HashMap<String, String>,
     pub upstream_aborts: Vec<tokio::task::AbortHandle>,
+    /// Release the upstream stream from the downstream request's cancellation
+    /// token when this turn is detached into an MCP pump.
+    pub detach_cancellation: Arc<dyn Fn() + Send + Sync>,
     /// Only one conversation may use a connector at a time: MCP requests
     /// contain no client conversation identifier.
     pub lease: Arc<OwnedMutexGuard<()>>,
@@ -199,7 +202,9 @@ pub async fn claim_turn(
         }
     }
     if inner.executions.len() >= 256 {
-        inner.executions.retain(|_, lock| Arc::strong_count(lock) > 1);
+        inner
+            .executions
+            .retain(|_, lock| Arc::strong_count(lock) > 1);
     }
     let execution = inner
         .executions

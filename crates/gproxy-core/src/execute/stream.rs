@@ -16,7 +16,10 @@ use gproxy_protocol::{
     HttpBody,
     connection::{ByteStream, Bytes, StreamFraming, TransportError},
 };
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 struct Guard {
     exchange: Arc<Exchange>,
@@ -51,6 +54,7 @@ struct State {
     /// Bytes ready to yield before touching the inner stream again.
     pending: Vec<Bytes>,
     ended: bool,
+    cancellation_detached: Arc<AtomicBool>,
 }
 
 fn transport_error(message: &str) -> TransportError {
@@ -62,6 +66,7 @@ pub(crate) fn observed_body(
     body: HttpBody,
     framing: Option<StreamFraming>,
     status: http::StatusCode,
+    cancellation_detached: Arc<AtomicBool>,
 ) -> ByteStream {
     let inner: ByteStream = match body {
         HttpBody::Bytes(bytes) => Box::pin(futures_util::stream::iter([Ok(bytes)])),
@@ -90,6 +95,7 @@ pub(crate) fn observed_body(
         read: 0,
         pending: Vec::new(),
         ended: false,
+        cancellation_detached,
     };
     Box::pin(futures_util::stream::unfold(state, step))
 }
@@ -104,11 +110,12 @@ async fn step(mut state: State) -> Option<(Result<Bytes, TransportError>, State)
             return None;
         }
         let exchange = state.guard.exchange.clone();
+        let detached = state.cancellation_detached.load(Ordering::Acquire);
         let inner = state.inner.as_mut()?;
         let cancellation = exchange.context.attempt.request.cancellation.clone();
         let next = tokio::select! {
             biased;
-            () = cancellation.cancelled() => { exchange.set_reason(ResponseReason::Cancelled); Err(transport_error("request cancelled")) },
+            () = cancellation.cancelled(), if !detached => { exchange.set_reason(ResponseReason::Cancelled); Err(transport_error("request cancelled")) },
             next = crate::rt::timeout(exchange.limits.stream_idle, inner.next()) => match next {
                 Some(item) => Ok(item),
                 None => { exchange.set_reason(ResponseReason::Timeout); Err(transport_error("upstream stream idle timeout")) },

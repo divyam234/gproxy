@@ -419,21 +419,27 @@ async fn start_inner(
         _ => None,
     };
     let (mcp_hint, bridge_ctx) = match &mcp_resolved {
-        Some(resolved) => (
-            Some(resolved.hint.clone()),
-            Some(bridge::BridgeCtx {
-                token: resolved.token.clone(),
-                pump_key: thread_key.clone(),
-                call_map: std::collections::HashMap::new(),
-                // Results already present when a new Web turn starts are
-                // declared history, not calls issued by this turn. A resumed
-                // pump replaces this set with its authoritative ledger.
-                completed_calls: result_ids.iter().cloned().collect(),
-                completed_outputs: std::collections::HashMap::new(),
-                upstream_aborts: Vec::new(),
-                lease: resolved.lease.clone(),
-            }),
-        ),
+        Some(resolved) => {
+            let detach_client = client.clone();
+            (
+                Some(resolved.hint.clone()),
+                Some(bridge::BridgeCtx {
+                    token: resolved.token.clone(),
+                    pump_key: thread_key.clone(),
+                    call_map: std::collections::HashMap::new(),
+                    // Results already present when a new Web turn starts are
+                    // declared history, not calls issued by this turn. A resumed
+                    // pump replaces this set with its authoritative ledger.
+                    completed_calls: result_ids.iter().cloned().collect(),
+                    completed_outputs: std::collections::HashMap::new(),
+                    upstream_aborts: Vec::new(),
+                    detach_cancellation: Arc::new(move || {
+                        detach_client.detach_cancellation();
+                    }),
+                    lease: resolved.lease.clone(),
+                }),
+            )
+        }
         None => (None, None),
     };
     super::lifecycle::bind(&context.request.headers, bridge_ctx.as_ref()).await;
@@ -1539,6 +1545,10 @@ fn translate_stream(
                         let ctx = translator.bridge.as_ref().expect("bridge checked");
                         let calls = bridge::take_pending(&ctx.token).await;
                         if !calls.is_empty() {
+                            // The harness client may close this downstream
+                            // response as soon as it sees response.completed;
+                            // keep the detached upstream turn alive regardless.
+                            (ctx.detach_cancellation)();
                             let token = ctx.token.clone();
                             let pump_key = ctx.pump_key.clone();
                             let (tx, rx) = tokio::sync::mpsc::channel::<

@@ -48,6 +48,13 @@ pub trait OutboundClient: ClientBounds {
             ))
         })
     }
+
+    /// Stop tying this client's in-flight response bodies to the caller's
+    /// request cancellation token. Channels that detach a streaming upstream
+    /// turn from the downstream response that delivered its first leg call
+    /// this before that response ends, so the detached stream survives the
+    /// client closing its connection after a terminal event.
+    fn detach_cancellation(&self) {}
 }
 
 #[cfg(not(target_arch = "wasm32"))]
