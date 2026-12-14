@@ -571,7 +571,7 @@ async fn start_inner(
         .into_iter()
         .map(|(id, _)| id)
         .collect();
-    let mcp_resolved = match connector_name {
+    let mcp_resolved = match connector_name.as_deref() {
         Some(connector_name) if requested_tools || !result_ids.is_empty() => {
             match connector::resolve(
                 &*client,
@@ -580,7 +580,7 @@ async fn start_inner(
                 &base,
                 &config,
                 &account_hint,
-                &connector_name,
+                connector_name,
                 project_id.as_deref(),
                 request_tools,
                 derived_base.as_deref(),
