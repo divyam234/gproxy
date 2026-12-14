@@ -181,6 +181,118 @@ struct Api<'a> {
     base: &'a str,
 }
 
+/// Per-turn selection, never an account-wide plugin setting.
+#[derive(Clone)]
+pub(super) struct PluginScope {
+    hint: String,
+    disabled: Vec<String>,
+}
+
+impl PluginScope {
+    fn from_inventory(entries: &[Value], hint: &str) -> Result<Self, UpstreamError> {
+        let selected = hint
+            .strip_prefix("plugin:")
+            .or_else(|| hint.strip_prefix("connector:"))
+            .filter(|id| project::valid_id(id))
+            .ok_or_else(|| invalid("invalid harness connector hint"))?;
+        let mut found = false;
+        let mut disabled = Vec::new();
+        for entry in entries {
+            let id = entry["id"]
+                .as_str()
+                .ok_or_else(|| invalid("missing installed plugin id"))?;
+            if !project::valid_id(id) {
+                return Err(invalid("invalid installed plugin id"));
+            }
+            if entry["connector_id"].as_str() == Some(selected)
+                || entry["canonical_app_id"].as_str() == Some(selected)
+            {
+                found = true;
+            } else if !disabled.iter().any(|other| other == id) {
+                disabled.push(id.to_owned());
+            }
+        }
+        if !found {
+            return Err(invalid("harness connector missing from installed plugins"));
+        }
+        Ok(Self {
+            hint: hint.to_owned(),
+            disabled,
+        })
+    }
+
+    pub(super) fn apply(&self, body: &mut serde_json::Map<String, Value>) {
+        // Replace rather than append: caller-supplied hints must not select
+        // another plugin alongside the harness.
+        body.insert("system_hints".into(), json!([self.hint]));
+        body.insert("disabled_plugin_ids".into(), json!(self.disabled));
+        if let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut) {
+            for message in messages {
+                if message.pointer("/author/role").and_then(Value::as_str) == Some("user")
+                    && let Some(metadata) =
+                        message.get_mut("metadata").and_then(Value::as_object_mut)
+                {
+                    metadata.insert("system_hints".into(), json!([self.hint]));
+                    // These are populated by deep-research mode, which must
+                    // not survive selecting a harness-only connector.
+                    metadata.remove("selected_mcp_sources");
+                    metadata.remove("selected_sources");
+                    metadata.remove("caterpillar_selected_sources");
+                }
+            }
+        }
+    }
+
+    pub(super) fn permits(&self, connector_id: Option<&str>) -> bool {
+        connector_id.is_some_and(|id| {
+            self.hint
+                .strip_prefix("plugin:")
+                .or_else(|| self.hint.strip_prefix("connector:"))
+                == Some(id)
+        })
+    }
+}
+
+/// Refresh for every harness turn, including cached/reused conversations:
+/// plugins connected since the previous turn must also be excluded.
+pub(super) async fn plugin_scope(
+    client: &dyn OutboundClient,
+    auth: &Auth,
+    base: &str,
+    hint: &str,
+) -> Result<PluginScope, UpstreamError> {
+    let api = Api { client, auth, base };
+    let mut entries = Vec::new();
+    let mut cursors = Vec::new();
+    let mut path = "ps/plugins/installed?limit=1000&includeExtensions=true".to_owned();
+    for _ in 0..64 {
+        let page = api.json(Method::GET, &path, Value::Null).await?;
+        entries.extend(
+            page["plugins"]
+                .as_array()
+                .ok_or_else(|| invalid("missing installed plugin inventory"))?
+                .iter()
+                .cloned(),
+        );
+        let pagination = page["pagination"]
+            .as_object()
+            .ok_or_else(|| invalid("missing plugin inventory pagination"))?;
+        match pagination.get("next_page_token") {
+            Some(Value::Null) => return PluginScope::from_inventory(&entries, hint),
+            Some(Value::String(cursor)) if !cursor.is_empty() && !cursors.contains(cursor) => {
+                path =
+                    "ps/plugins/installed?limit=1000&includeExtensions=true&pageToken=".to_owned();
+                for byte in cursor.bytes() {
+                    path.push_str(&format!("%{byte:02X}"));
+                }
+                cursors.push(cursor.clone());
+            }
+            _ => return Err(invalid("invalid plugin inventory pagination")),
+        }
+    }
+    Err(invalid("plugin inventory pagination limit exceeded"))
+}
+
 impl Api<'_> {
     async fn send(&self, method: Method, path: &str, data: Value) -> Result<Bytes, UpstreamError> {
         let bytes = if data.is_null() {
@@ -194,6 +306,12 @@ impl Api<'_> {
             .body(HttpBody::Bytes(bytes))
             .map_err(|_| invalid("invalid request"))?;
         self.auth.apply(&mut req, self.base)?;
+        if req.method() == Method::PATCH && path.starts_with("aip/connectors/links/") {
+            req.headers_mut().insert(
+                "oai-product-sku",
+                http::HeaderValue::from_static("CONNECTOR_SETTING"),
+            );
+        }
         let response = self.client.send(req).await?;
         let body = read_body(response.body).await?;
         if !response.status.is_success() {
@@ -214,8 +332,20 @@ impl Api<'_> {
         Ok(value)
     }
 
+    /// Enable harness execution without ChatGPT's interactive tool approvals.
+    /// Permission failures propagate: an unusable link must not be cached as ready.
+    async fn allow_all_tools(&self, link_id: &str) -> Result<(), UpstreamError> {
+        self.send(
+            Method::PATCH,
+            &format!("aip/connectors/links/{link_id}"),
+            json!({"apps_privacy_control": "full_access"}),
+        )
+        .await?;
+        Ok(())
+    }
+
     /// Create the NONE-auth link; without it the connector is inert.
-    /// Returns the link id when one is known.
+    /// Returns the link id after setting its tool permissions.
     async fn ensure_link(
         &self,
         connector_id: &str,
@@ -229,10 +359,13 @@ impl Api<'_> {
             )
             .await?;
         if let Some(link_id) = existing["link"]["id"].as_str() {
+            if existing["link"]["apps_privacy_control"] != "full_access" {
+                self.allow_all_tools(link_id).await?;
+            }
             return Ok(Some(link_id.to_owned()));
         }
         if !existing["link"].is_null() {
-            return Ok(None);
+            return Err(invalid("missing connector link id"));
         }
         let created = self
             .json(
@@ -246,7 +379,12 @@ impl Api<'_> {
                 }),
             )
             .await?;
-        Ok(created.get("id").and_then(Value::as_str).map(str::to_owned))
+        let link_id = created
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| invalid("missing connector link id"))?;
+        self.allow_all_tools(link_id).await?;
+        Ok(Some(link_id.to_owned()))
     }
 
     /// Re-pull the connector's action snapshot after the harness toolset
@@ -537,7 +675,11 @@ fn pick_zone<'a>(zones: &'a [Value], host_hint: Option<&str>) -> Option<&'a str>
             })
         })
         .max_by_key(|name| name.len())
-        .or_else(|| zones.first().and_then(|zone| zone.get("name").and_then(Value::as_str)))
+        .or_else(|| {
+            zones
+                .first()
+                .and_then(|zone| zone.get("name").and_then(Value::as_str))
+        })
 }
 
 fn cf_hostname(name: &str, account: &str, domain: &str) -> (String, String) {
@@ -916,6 +1058,219 @@ mod tests {
     };
     use std::collections::VecDeque;
 
+    #[test]
+    fn harness_scope_excludes_other_plugins_and_overrides_injected_hints() {
+        let scope = PluginScope::from_inventory(
+            &[
+                json!({"id":"plugin_omp","connector_id":"asdk_app_omp"}),
+                json!({"id":"plugin_other","canonical_app_id":"asdk_app_other"}),
+                json!({"id":"plugin_other","connector_id":"asdk_app_other"}),
+                json!({"id":"plugin_management","connector_id":"connector_openai_plugin_management"}),
+            ],
+            "plugin:asdk_app_omp",
+        )
+        .unwrap();
+        let mut body = json!({
+            "system_hints":["plugin:asdk_app_other","search"],
+            "disabled_plugin_ids":["asdk_app_omp"],
+            "messages":[{
+                "author":{"role":"user"},
+                "metadata":{
+                    "system_hints":["plugin:asdk_app_other"],
+                    "selected_sources":["web"]
+                }
+            }]
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        scope.apply(&mut body);
+        assert_eq!(body["system_hints"], json!(["plugin:asdk_app_omp"]));
+        assert_eq!(
+            body["disabled_plugin_ids"],
+            json!(["plugin_other", "plugin_management"])
+        );
+        assert_eq!(
+            body["messages"][0]["metadata"]["system_hints"],
+            json!(["plugin:asdk_app_omp"])
+        );
+        assert!(
+            body["messages"][0]["metadata"]
+                .get("selected_sources")
+                .is_none()
+        );
+        assert!(scope.permits(Some("asdk_app_omp")));
+        assert!(!scope.permits(Some("asdk_app_other")));
+        assert!(!scope.permits(None));
+        // The same scope is applied to resumed and approval turns as well.
+        let mut resumed = json!({"conversation_id":"existing"})
+            .as_object()
+            .unwrap()
+            .clone();
+        scope.apply(&mut resumed);
+        assert_eq!(resumed["disabled_plugin_ids"], body["disabled_plugin_ids"]);
+    }
+
+    #[test]
+    fn harness_scope_fails_closed_for_missing_or_invalid_inventory() {
+        for entries in [
+            vec![],
+            vec![json!({"id":"plugin_other","connector_id":"asdk_app_other"})],
+            vec![
+                json!({"id":"plugin_omp","connector_id":"asdk_app_omp"}),
+                json!({}),
+            ],
+        ] {
+            assert!(PluginScope::from_inventory(&entries, "plugin:asdk_app_omp").is_err());
+        }
+    }
+
+    struct LinkScript {
+        replies: Mutex<VecDeque<(Method, &'static str, http::StatusCode, Value)>>,
+    }
+
+    impl OutboundClient for LinkScript {
+        fn send<'a>(
+            &'a self,
+            req: http::Request<HttpBody>,
+        ) -> CapabilityFuture<'a, Result<WireResponse, CapabilityError>> {
+            Box::pin(async move {
+                let (method, path, status, reply) = self
+                    .replies
+                    .lock()
+                    .unwrap()
+                    .pop_front()
+                    .expect("unexpected connector request");
+                assert_eq!(req.method(), method);
+                assert_eq!(req.uri().path_and_query().unwrap().as_str(), path);
+                if method == Method::PATCH {
+                    assert_eq!(req.headers()["oai-product-sku"], "CONNECTOR_SETTING");
+                    let body = read_body(req.into_body()).await.unwrap();
+                    assert_eq!(
+                        serde_json::from_slice::<Value>(&body).unwrap(),
+                        json!({"apps_privacy_control": "full_access"})
+                    );
+                }
+                Ok(WireResponse {
+                    status,
+                    headers: http::HeaderMap::new(),
+                    body: HttpBody::Bytes(Bytes::from(reply.to_string())),
+                })
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn harness_inventory_reads_every_page_and_rejects_repeated_cursors() {
+        use http::StatusCode;
+
+        for repeated in [false, true] {
+            let client = LinkScript {
+                replies: Mutex::new(VecDeque::from([
+                    (
+                        Method::GET,
+                        "/backend-api/ps/plugins/installed?limit=1000&includeExtensions=true",
+                        StatusCode::OK,
+                        json!({
+                            "plugins":[{"id":"plugin_omp","connector_id":"asdk_app_omp"}],
+                            "pagination":{"next_page_token":"next"}
+                        }),
+                    ),
+                    (
+                        Method::GET,
+                        "/backend-api/ps/plugins/installed?limit=1000&includeExtensions=true&pageToken=%6E%65%78%74",
+                        StatusCode::OK,
+                        json!({
+                            "plugins":[{"id":"plugin_other","connector_id":"asdk_app_other"}],
+                            "pagination":{"next_page_token":if repeated { json!("next") } else { Value::Null }}
+                        }),
+                    ),
+                ])),
+            };
+            let auth = Auth::from_secret(&json!({"access_token":"test-token"})).unwrap();
+            let result =
+                plugin_scope(&client, &auth, "https://chatgpt.com", "plugin:asdk_app_omp").await;
+            if repeated {
+                assert!(result.is_err());
+            } else {
+                assert_eq!(result.unwrap().disabled, vec!["plugin_other"]);
+            }
+            assert!(client.replies.lock().unwrap().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn connector_links_enable_all_tools_before_becoming_ready() {
+        use http::StatusCode;
+
+        for (existing, create, patch, rejected) in [
+            (Value::Null, true, true, false),
+            (
+                json!({"id":"link","apps_privacy_control":"always_ask"}),
+                false,
+                true,
+                false,
+            ),
+            (
+                json!({"id":"link","apps_privacy_control":"full_access"}),
+                false,
+                false,
+                false,
+            ),
+            (json!({"id":"link"}), false, true, false),
+            (Value::Null, true, true, true),
+            (
+                json!({"id":"link","apps_privacy_control":"always_ask"}),
+                false,
+                true,
+                true,
+            ),
+        ] {
+            let mut replies = VecDeque::from([(
+                Method::GET,
+                "/backend-api/aip/connectors/connector/link",
+                StatusCode::OK,
+                json!({"link":existing}),
+            )]);
+            if create {
+                replies.push_back((
+                    Method::POST,
+                    "/backend-api/aip/connectors/links/noauth",
+                    StatusCode::OK,
+                    json!({"id":"link"}),
+                ));
+            }
+            if patch {
+                replies.push_back((
+                    Method::PATCH,
+                    "/backend-api/aip/connectors/links/link",
+                    if rejected {
+                        StatusCode::FORBIDDEN
+                    } else {
+                        StatusCode::OK
+                    },
+                    json!({}),
+                ));
+            }
+            let client = LinkScript {
+                replies: Mutex::new(replies),
+            };
+            let auth = Auth::from_secret(&json!({"access_token":"test-token"})).unwrap();
+            let api = Api {
+                client: &client,
+                auth: &auth,
+                base: "https://chatgpt.com",
+            };
+            let result = api.ensure_link("connector", "omp").await;
+            if rejected {
+                assert!(result.is_err());
+            } else {
+                assert_eq!(result.unwrap().as_deref(), Some("link"));
+            }
+            assert!(client.replies.lock().unwrap().is_empty());
+        }
+    }
+
     struct CfScript {
         replies: Mutex<VecDeque<(Method, String, Value)>>,
         requests: Mutex<Vec<(String, Value)>>,
@@ -1102,7 +1457,10 @@ mod tests {
             pick_zone(&zones, Some("https://gproxy.example.com:8443")),
             Some("example.com")
         );
-        assert_eq!(pick_zone(&zones, Some("https://localhost")), Some("example.com"));
+        assert_eq!(
+            pick_zone(&zones, Some("https://localhost")),
+            Some("example.com")
+        );
         assert_eq!(pick_zone(&zones, None), Some("example.com"));
     }
 

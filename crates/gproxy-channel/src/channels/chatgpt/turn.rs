@@ -410,6 +410,10 @@ async fn start_inner(
             "ChatGPT Web function tools require an available MCP connector".into(),
         ));
     }
+    let plugin_scope = match mcp_hint.as_deref() {
+        Some(hint) => Some(connector::plugin_scope(&*client, &auth, &base, hint).await?),
+        None => None,
+    };
     if let Some(hint) = &mcp_hint
         && let Some(object) = parsed.as_object_mut()
     {
@@ -704,6 +708,9 @@ async fn start_inner(
             )?,
         };
 
+        if let Some(scope) = &plugin_scope {
+            scope.apply(&mut body_map);
+        }
         for upload in &uploads {
             super::image_upload::attach_uploaded_image(&mut body_map, upload);
         }
@@ -792,6 +799,7 @@ async fn start_inner(
             unpersonalized,
             system_hints: mcp_hint.iter().cloned().collect(),
             auto_approve: mcp_hint.is_some(),
+            plugin_scope,
             effort: effort_send.clone(),
         },
     );
@@ -877,7 +885,11 @@ pub(super) async fn prepare_conversation(
 ) -> Option<String> {
     let mut data = serde_json::Map::new();
     data.insert("action".into(), json!("next"));
-    for key in ["parent_message_id", "conversation_id"] {
+    for key in [
+        "parent_message_id",
+        "conversation_id",
+        "disabled_plugin_ids",
+    ] {
         if let Some(value) = body_map.get(key) {
             data.insert(key.into(), value.clone());
         }
@@ -986,6 +998,7 @@ struct ElicitationCtx {
     /// the operator opted into harness tool execution by configuring the
     /// connector, and the bridge only runs registered tools.
     auto_approve: bool,
+    plugin_scope: Option<connector::PluginScope>,
     effort: Option<String>,
 }
 
@@ -1106,6 +1119,9 @@ async fn approve_elicitation(
     );
     if !ctx.system_hints.is_empty() {
         body_map.insert("system_hints".to_string(), json!(ctx.system_hints));
+    }
+    if let Some(scope) = &ctx.plugin_scope {
+        scope.apply(&mut body_map);
     }
     if ctx.project_id.is_none() && ctx.temporary_chat {
         body_map.insert("history_and_training_disabled".to_string(), json!(true));
@@ -1239,10 +1255,16 @@ fn wrap_elicitation(source: ByteStream, ctx: ElicitationCtx) -> ByteStream {
                 let Some(elicitation) = elicitation else {
                     return Some((Ok(bytes), Some(state)));
                 };
-                if !state.ctx.auto_approve {
+                if !state.ctx.auto_approve
+                    || !state
+                        .ctx
+                        .plugin_scope
+                        .as_ref()
+                        .is_some_and(|scope| scope.permits(elicitation.connector_id.as_deref()))
+                {
                     return Some((
                         Err(Box::new(UpstreamError::InvalidResponse(
-                            "chatgpt tool approval required (confirm_action) but MCP auto-approve is disabled; configure mcp_server_url to auto-approve connector tool calls instead of hanging the turn"
+                            "chatgpt tool approval refused: connector is not the selected harness connector"
                                 .into(),
                         )) as Box<dyn std::error::Error + Send + Sync>),
                         None,
