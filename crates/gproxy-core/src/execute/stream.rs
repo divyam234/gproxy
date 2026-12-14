@@ -61,6 +61,20 @@ fn transport_error(message: &str) -> TransportError {
     Box::new(std::io::Error::other(message.to_owned()))
 }
 
+/// Wait for the request cancellation token unless the stream has been
+/// detached from it. The detach flag is read when cancellation fires, not when
+/// the wait starts: a pending `observed_body` step can live inside an unfold
+/// future across a timeout drop and a later pump detach.
+async fn wait_for_attached_cancellation(
+    cancellation: tokio_util::sync::CancellationToken,
+    detached: Arc<AtomicBool>,
+) {
+    cancellation.cancelled().await;
+    if detached.load(Ordering::Acquire) {
+        std::future::pending::<()>().await;
+    }
+}
+
 pub(crate) fn observed_body(
     exchange: Arc<Exchange>,
     body: HttpBody,
@@ -110,17 +124,12 @@ async fn step(mut state: State) -> Option<(Result<Bytes, TransportError>, State)
             return None;
         }
         let exchange = state.guard.exchange.clone();
-        let detached = state.cancellation_detached.load(Ordering::Acquire);
+        let cancellation_detached = state.cancellation_detached.clone();
         let inner = state.inner.as_mut()?;
         let cancellation = exchange.context.attempt.request.cancellation.clone();
         let next = tokio::select! {
             biased;
-            () = cancellation.cancelled(), if !detached => {
-                tracing::warn!(
-                    request_id = %exchange.context.attempt.request.request_id,
-                    capture_id = %exchange.context.capture_id,
-                    "observed stream cancelled"
-                );
+            () = wait_for_attached_cancellation(cancellation, cancellation_detached) => {
                 exchange.set_reason(ResponseReason::Cancelled);
                 Err(transport_error("request cancelled"))
             },
@@ -309,5 +318,48 @@ pub(super) async fn drain(body: HttpBody, timeout: std::time::Duration) {
             }
         })
         .await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+    use tokio_util::sync::CancellationToken;
+
+    #[tokio::test]
+    async fn cancellation_waiter_ignores_cancel_after_detach_even_when_already_pending() {
+        let cancellation = CancellationToken::new();
+        let detached = Arc::new(AtomicBool::new(false));
+        let mut waiter = Box::pin(wait_for_attached_cancellation(
+            cancellation.clone(),
+            detached.clone(),
+        ));
+        // The wait is already pending, as an observed_body step can be before
+        // the pump detaches; flipping the flag afterwards must still win.
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), &mut waiter)
+                .await
+                .is_err()
+        );
+        detached.store(true, Ordering::Release);
+        cancellation.cancel();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), &mut waiter)
+                .await
+                .is_err(),
+            "a detached pending stream must ignore the caller's cancellation"
+        );
+    }
+
+    #[tokio::test]
+    async fn cancellation_waiter_resolves_while_attached() {
+        let cancellation = CancellationToken::new();
+        let detached = Arc::new(AtomicBool::new(false));
+        let waiter = wait_for_attached_cancellation(cancellation.clone(), detached);
+        cancellation.cancel();
+        tokio::time::timeout(Duration::from_secs(1), waiter)
+            .await
+            .expect("attached stream observes cancellation");
     }
 }

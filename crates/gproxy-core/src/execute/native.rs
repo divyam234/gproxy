@@ -141,7 +141,6 @@ impl NativeCall {
         let result = tokio::select! {
             biased;
             () = request.cancellation.cancelled() => {
-                tracing::warn!(request_id = %request.request_id, "native send cancelled");
                 Err(UpstreamError::Host("request cancelled".into()))
             },
             result = crate::rt::timeout(timeout, binding.send(self.operation, wire)) =>

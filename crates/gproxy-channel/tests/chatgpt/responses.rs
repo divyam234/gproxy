@@ -328,6 +328,226 @@ async fn decoded(response: WireResponse) -> Value {
 }
 
 #[tokio::test]
+async fn native_responses_detached_tool_session_survives_pump_loss() {
+    use gproxy_channel::channels::chatgpt::bridge;
+    let token = "native-response-durable-session";
+    let session = "durable-session";
+    let config = json!({
+        "mode":"temporary","unpersonalized":false,
+        "mcp_server_url":"https://gw.example.com","mcp_token":token,
+    });
+    let mut secret = minted_secret();
+    secret["device_id"] = json!(token);
+    let tools = json!([{"type":"function","name":"ping",
+        "parameters":{"type":"object","properties":{"n":{"type":"integer"}}}}]);
+    let callers = Arc::new(Mutex::new(Vec::new()));
+    let callers_slot = callers.clone();
+    let mut replies = vec![
+        reply(StatusCode::OK, json!({"connector":{"id":token}})),
+        reply(StatusCode::OK, json!({"link":null})),
+        reply(StatusCode::OK, json!({"id":"native-link"})),
+        reply(
+            StatusCode::OK,
+            json!({"system_hints":[{"system_hint":format!("plugin:{token}")}]}),
+        ),
+    ];
+    replies.extend(sentinel_replies(&jwt(3600)));
+    replies.push(conversation_prepare_reply());
+    let script = Script::with_dynamic(
+        replies,
+        Arc::new(move |sent| {
+            if !sent.1.ends_with("/f/conversation") {
+                return None;
+            }
+            let callers = callers_slot.clone();
+            let parked = futures_util::stream::once(async move {
+                callers.lock().unwrap().push(tokio::spawn(async move {
+                    bridge::handle_rpc(
+                        token,
+                        &json!({
+                            "jsonrpc":"2.0","id":1,"method":"tools/call",
+                            "params":{"name":"ping","arguments":{"n":1}},
+                        }),
+                    )
+                    .await
+                    .unwrap()
+                }));
+                for _ in 0..100 {
+                    if bridge::pending_count(token).await == 1 {
+                        return Ok(Bytes::from_static(b": tool parked\n\n"));
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                panic!("MCP call did not arrive");
+            });
+            // Conversation id arrives before any assistant message id. The
+            // detach path must persist the session binding without a final
+            // message id so a later retry can still resolve the conversation.
+            let prefix = b"event: delta_encoding\ndata: \"v1\"\n\ndata: {\"type\":\"conversation_id\",\"conversation_id\":\"c1\"}\n\n";
+            Some(WireResponse {
+                status: StatusCode::OK,
+                headers: HeaderMap::new(),
+                body: HttpBody::Stream(Box::pin(
+                    futures_util::stream::iter([Ok(Bytes::from_static(prefix))])
+                        .chain(parked)
+                        .chain(futures_util::stream::iter([Ok(Bytes::from_static(
+                            SIMPLE_SSE.as_bytes(),
+                        ))])),
+                )),
+            })
+        }),
+    );
+    let state = MemoryState::new();
+    let first = decoded(
+        ChatGpt
+            .stream_generate_content(context_with_state(
+                support::provider("chatgpt", &config, None),
+                support::credential("cookie", &secret, &Value::Null),
+                Dialect::OpenAi,
+                harness_responses_request(responses_request(
+                    json!({
+                        "model":"gpt-6.2-sol","input":"use tool","tools":tools,"stream":true,
+                    }),
+                    Some(session),
+                )),
+                script,
+                state.clone(),
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    let call = first["output"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["type"] == "function_call")
+        .unwrap()
+        .clone();
+    assert!(
+        state
+            .entries
+            .lock()
+            .unwrap()
+            .keys()
+            .any(|key| key.ends_with("-active")),
+        "detach must persist the session conversation binding"
+    );
+
+    // Simulate the live pump being consumed/lost, cleaning up its parked MCP
+    // call so the retry behaves like a fresh client request on the same session.
+    let pump_key = {
+        let entries = state.entries.lock().unwrap();
+        let (_, (payload, _, _)) = entries
+            .iter()
+            .find(|(key, _)| key.starts_with("chatgpt-response:"))
+            .unwrap();
+        serde_json::from_slice::<Value>(payload).unwrap()["pump_key"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let pump = bridge::take_pump(token, &pump_key)
+        .await
+        .expect("live pump");
+    for mcp_id in pump.call_map_snapshot().await.into_values() {
+        assert!(bridge::complete_call(token, &mcp_id, Err("simulated pump loss".into())).await);
+    }
+    drop(pump);
+    for task in std::mem::take(&mut *callers.lock().unwrap()) {
+        assert_eq!(task.await.unwrap()["result"]["isError"], true);
+    }
+
+    // Retry on the same session without previous_response_id. The active
+    // binding has no message id, so GProxy resolves the conversation tail and
+    // sends the pending turn to c1; it must not start a new chat.
+    let mut retry_replies = vec![reply(
+        StatusCode::OK,
+        json!({
+            "current_node":"node-1",
+            "mapping":{"node-1":{"id":"node-1","message":{
+                "id":"asst-current-1","author":{"role":"assistant"},"create_time":1.0
+            }}}
+        }),
+    )];
+    retry_replies.extend(sentinel_replies(&jwt(3600)));
+    retry_replies.push(conversation_prepare_reply());
+    retry_replies.push(reply_sse(SIMPLE_SSE));
+    let retry_script = Script::new(retry_replies);
+    let retry = decoded(
+        ChatGpt
+            .stream_generate_content(context_with_state(
+                support::provider("chatgpt", &config, None),
+                support::credential("cookie", &secret, &Value::Null),
+                Dialect::OpenAi,
+                harness_responses_request(responses_request(
+                    json!({
+                        "model":"gpt-6.2-sol",
+                        "input":[
+                            {"role":"user","content":"use tool"},
+                            call.clone(),
+                            {
+                                "type":"function_call_output",
+                                "call_id":call["call_id"].clone(),
+                                "output":"pong",
+                            },
+                        ],
+                        "tools":tools,"stream":true,
+                    }),
+                    Some(session),
+                )),
+                retry_script.clone(),
+                state.clone(),
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(retry["status"], "completed");
+    let sent = retry_script.sent();
+    let conversations: Vec<_> = sent
+        .iter()
+        .filter(|sent| sent.1.ends_with("/f/conversation"))
+        .collect();
+    assert_eq!(conversations.len(), 1, "retry must issue one Web turn");
+    let body: Value = serde_json::from_slice(&conversations[0].3).unwrap();
+    assert_eq!(body["conversation_id"], "c1");
+    assert_eq!(body["parent_message_id"], "asst-current-1");
+    assert!(
+        body["messages"].to_string().contains("tool result: pong"),
+        "pending tool result missing from the continued conversation: {body}"
+    );
+}
+
+#[tokio::test]
+async fn native_responses_harness_continuation_without_binding_never_opens_new_chat() {
+    let config = json!({"mode": "temporary", "unpersonalized": false});
+    let secret = minted_secret();
+    let script = Script::new(vec![]);
+    let result = ChatGpt
+        .generate_content(context(
+            support::provider("chatgpt", &config, None),
+            support::credential("cookie", &secret, &Value::Null),
+            Dialect::OpenAi,
+            harness_responses_request(responses_request(
+                json!({
+                    "model":"gpt-6.2-sol",
+                    "input":[
+                        {"role":"user","content":"first"},
+                        {"role":"assistant","content":"answer"},
+                        {"role":"user","content":"retry"},
+                    ],
+                }),
+                Some("missing-session-binding"),
+            )),
+            script.clone(),
+        ))
+        .await;
+    assert!(matches!(result, Err(UpstreamError::InvalidRequest(_))));
+    assert!(script.sent().is_empty());
+}
+
+#[tokio::test]
 async fn native_responses_parallel_tools_round_trip_across_both_surfaces() {
     use gproxy_channel::channels::chatgpt::bridge;
     for (token, first_streamed, stored) in [

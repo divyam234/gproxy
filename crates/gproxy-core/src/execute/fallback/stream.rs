@@ -264,7 +264,6 @@ async fn advance(state: &mut State) -> Result<(), TransportError> {
     let next = tokio::select! {
         biased;
         () = request.cancellation.cancelled() => {
-            tracing::warn!(request_id = %request.request_id, "fallback stream cancelled");
             return Err(error("request cancelled"));
         },
         next = crate::rt::timeout(timeout, state.body.as_mut().expect("active stream").next()) =>

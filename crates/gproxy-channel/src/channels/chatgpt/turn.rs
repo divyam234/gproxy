@@ -182,31 +182,8 @@ impl ThreadCapture {
         }
     }
 
-    async fn save(&self, converter: &SseToOpenAi) -> bool {
-        // Native Responses owns explicit parent links, not the heuristic
-        // Chat session cache or a duplicated transcript.
-        if self
-            .response
-            .as_ref()
-            .is_some_and(|response| !response.cache_thread)
-        {
-            return true;
-        }
-        let (Some(conv), Some(message)) = (
-            converter
-                .conversation_id()
-                .or(self.conversation_hint.as_deref()),
-            converter.message_id(),
-        ) else {
-            return false;
-        };
-        let mut hashes = self.hashes.clone();
-        hashes.push(request::message_hash("assistant", converter.cleaned_text()));
-        let updated = request::ThreadState {
-            conversation_id: conv.to_owned(),
-            last_assistant_id: message.to_owned(),
-            hashes,
-        };
+    async fn persist(&self, updated: request::ThreadState) -> bool {
+        let conv = updated.conversation_id.as_str();
         let mut threads = self.threads.clone();
         let mut version = self.expected_version.clone();
         for _ in 0..4 {
@@ -246,6 +223,214 @@ impl ThreadCapture {
         eprintln!("chatgpt: could not persist conversation state");
         false
     }
+
+    async fn save(&self, converter: &SseToOpenAi) -> bool {
+        // Native Responses owns explicit parent links, not the heuristic
+        // Chat session cache or a duplicated transcript.
+        if self
+            .response
+            .as_ref()
+            .is_some_and(|response| !response.cache_thread)
+        {
+            return true;
+        }
+        let (Some(conv), Some(message)) = (
+            converter
+                .conversation_id()
+                .or(self.conversation_hint.as_deref()),
+            converter.message_id(),
+        ) else {
+            return false;
+        };
+        let mut hashes = self.hashes.clone();
+        hashes.push(request::message_hash("assistant", converter.cleaned_text()));
+        let updated = request::ThreadState {
+            conversation_id: conv.to_owned(),
+            last_assistant_id: message.to_owned(),
+            hashes,
+        };
+        self.persist(updated).await
+    }
+
+    fn active_key(&self) -> String {
+        format!("{}-active", self.key)
+    }
+
+    /// Save the session → ChatGPT Web conversation binding even before the
+    /// detached turn has produced a final assistant message id. The live MCP
+    /// pump can then be lost without losing the conversation identity.
+    async fn save_active(&self, conversation_id: &str, last_message_id: Option<&str>) {
+        let key = self.active_key();
+        let payload = Bytes::from(
+            json!({
+                "v": 1,
+                "conversation_id": conversation_id,
+                "last_message_id": last_message_id,
+                "hashes": self.hashes.clone(),
+            })
+            .to_string(),
+        );
+        for _ in 0..4 {
+            let expected = match self.state.get(&key).await {
+                Ok(entry) => entry.map(|entry| entry.version),
+                Err(_) => return,
+            };
+            let write = StateWrite {
+                payload: payload.clone(),
+                expires_at: Some(system_time_ms(id::now_ms() + THREAD_TTL_MS)),
+            };
+            match self
+                .state
+                .compare_exchange(&key, expected, Some(write))
+                .await
+            {
+                Ok(CasResult::Applied(_)) => return,
+                Ok(CasResult::Conflict) => continue,
+                Err(_) => return,
+            }
+        }
+    }
+
+    /// Persist the session → ChatGPT Web conversation binding as soon as the
+    /// turn is detached into an MCP pump, before the final assistant message
+    /// exists. A retry on the same session can then resolve the same
+    /// conversation instead of opening a new chat if the live pump is lost.
+    async fn save_detached(&self, converter: &SseToOpenAi) -> bool {
+        if self
+            .response
+            .as_ref()
+            .is_some_and(|response| !response.cache_thread)
+        {
+            return true;
+        }
+        let Some(conv) = converter
+            .conversation_id()
+            .or(self.conversation_hint.as_deref())
+        else {
+            return false;
+        };
+        let message = converter.message_id();
+        self.save_active(conv, message).await;
+        let Some(message) = message else {
+            return false;
+        };
+        let updated = request::ThreadState {
+            conversation_id: conv.to_owned(),
+            last_assistant_id: message.to_owned(),
+            // The user/system history already delivered to the Web
+            // conversation. The pending assistant/tool turn is matched as
+            // pending by `thread_pending` on a retry.
+            hashes: self.hashes.clone(),
+        };
+        self.persist(updated).await
+    }
+}
+
+struct ActiveConversation {
+    conversation_id: String,
+    last_message_id: Option<String>,
+    hashes: Vec<String>,
+}
+
+async fn load_active(
+    state: &Arc<dyn UpstreamState>,
+    thread_key: &str,
+) -> Option<ActiveConversation> {
+    let entry = state
+        .get(&format!("{thread_key}-active"))
+        .await
+        .ok()
+        .flatten()?;
+    let value: Value = serde_json::from_slice(&entry.payload).ok()?;
+    if value.get("v").and_then(Value::as_u64) != Some(1) {
+        return None;
+    }
+    let conversation_id = value
+        .get("conversation_id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())?
+        .to_owned();
+    let last_message_id = value
+        .get("last_message_id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned);
+    let hashes = value
+        .get("hashes")?
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    if hashes.is_empty() {
+        return None;
+    }
+    Some(ActiveConversation {
+        conversation_id,
+        last_message_id,
+        hashes,
+    })
+}
+
+/// Read the latest message id of an existing ChatGPT Web conversation when a
+/// detached turn persisted the binding before a final assistant id existed.
+async fn fetch_last_message_id(
+    client: &dyn OutboundClient,
+    auth: &auth::Auth,
+    base: &str,
+    conversation_id: &str,
+) -> Option<String> {
+    let url = format!("{base}/backend-api/conversation/{conversation_id}");
+    let mut request = http::Request::get(&url)
+        .body(HttpBody::Bytes(Bytes::new()))
+        .ok()?;
+    auth.apply(&mut request, base).ok()?;
+    auth::target_headers(request.headers_mut(), &url);
+    let response = client.send(request).await.ok()?;
+    if !response.status.is_success() {
+        return None;
+    }
+    let body = read_body(response.body).await.ok()?;
+    let value: Value = serde_json::from_slice(&body).ok()?;
+    let mapping = value.get("mapping")?.as_object()?;
+    if let Some(current) = value.get("current_node").and_then(Value::as_str)
+        && let Some(id) = mapping
+            .get(current)
+            .and_then(|node| node.get("message"))
+            .and_then(|message| message.get("id"))
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+    {
+        return Some(id.to_owned());
+    }
+    let mut newest: Option<(f64, String)> = None;
+    for node in mapping.values() {
+        let Some(message) = node.get("message") else {
+            continue;
+        };
+        let role = message
+            .pointer("/author/role")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if !matches!(role, "assistant" | "tool") {
+            continue;
+        }
+        let Some(id) = message
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+        else {
+            continue;
+        };
+        let created = message
+            .get("create_time")
+            .and_then(Value::as_f64)
+            .unwrap_or_default();
+        if newest.as_ref().is_none_or(|(latest, _)| created >= *latest) {
+            newest = Some((created, id.to_owned()));
+        }
+    }
+    newest.map(|(_, id)| id)
 }
 
 /// Wall-clock instant for `StateWrite::expires_at` (wasm-safe).
@@ -489,16 +674,40 @@ async fn start_inner(
     let threading_eligible = allow_threading && !request::wants_deep_research(&parsed);
     let mut stored_threads: Vec<request::ThreadState> = Vec::new();
     let mut stored_version: Option<Version> = None;
+    let mut had_conversation_state = false;
     if threading_eligible
         && response_turn
             .as_ref()
             .is_none_or(|response| response.parent.is_none())
-        && let Ok(Some(entry)) = context.state.get(&thread_key).await
     {
-        if let Ok(value) = serde_json::from_slice::<Value>(&entry.payload) {
-            stored_threads = request::threads_from_value(&value);
+        if let Ok(Some(entry)) = context.state.get(&thread_key).await {
+            had_conversation_state = true;
+            if let Ok(value) = serde_json::from_slice::<Value>(&entry.payload) {
+                stored_threads = request::threads_from_value(&value);
+            }
+            stored_version = Some(entry.version.clone());
         }
-        stored_version = Some(entry.version.clone());
+        if let Some(active) = load_active(&context.state, &thread_key).await {
+            had_conversation_state = true;
+            if !stored_threads
+                .iter()
+                .any(|thread| thread.conversation_id == active.conversation_id)
+            {
+                let last_message_id = match active.last_message_id {
+                    Some(id) => Some(id),
+                    None => {
+                        fetch_last_message_id(&*client, &auth, &base, &active.conversation_id).await
+                    }
+                };
+                if let Some(last_assistant_id) = last_message_id {
+                    stored_threads.push(request::ThreadState {
+                        conversation_id: active.conversation_id,
+                        last_assistant_id,
+                        hashes: active.hashes,
+                    });
+                }
+            }
+        }
     }
     // Deepest clean continuation wins: parallel agents/sessions sharing
     // this credential each continue their own cached thread; a shared
@@ -689,7 +898,8 @@ async fn start_inner(
             }
         } else {
             // Fresh prompt with no results for the parked calls: interrupt
-            // them (so no MCP handler hangs) and fall through to a new turn.
+            // them (so no MCP handler hangs). Do not silently open a new Web
+            // chat on the same session; the guard below refuses that.
             for mcp_id in &remaining {
                 bridge::complete_call(
                     &ctx.token,
@@ -698,6 +908,29 @@ async fn start_inner(
                 )
                 .await;
             }
+        }
+    }
+
+    // A Responses continuation or retry in an identified harness session (or
+    // a session that already owns conversation state) must never start a
+    // fresh ChatGPT Web conversation. New chats are reserved for a new session
+    // or compaction (which goes through start_summarization, not here).
+    if native_response
+        && threaded_state.is_none()
+        && (connector_name.is_some() || had_conversation_state)
+    {
+        if !result_ids.is_empty() {
+            return Err(UpstreamError::InvalidRequest(
+                "the live ChatGPT tool continuation is unavailable; tools must not be replayed as a new chat".into(),
+            ));
+        }
+        let has_prior_turn = incoming_messages
+            .iter()
+            .any(|message| matches!(message.role.as_str(), "assistant" | "tool"));
+        if has_prior_turn {
+            return Err(UpstreamError::InvalidRequest(
+                "the saved ChatGPT Web conversation is unavailable; start a new session or compact instead of creating a new chat".into(),
+            ));
         }
     }
 
@@ -1580,21 +1813,23 @@ fn translate_stream(
                             if let Some(cap) = &mut capture {
                                 cap.save_binding(&translator.converter).await;
                             }
-                            if let Some(cap) = &capture
-                                && let Some(response) = &cap.response
-                                && let Err(error) = response
-                                    .save(
-                                        &translator.converter,
-                                        cap.conversation_hint.as_deref(),
-                                        Some(&pump_key),
-                                    )
-                                    .await
-                            {
-                                return Some((
-                                    Err(Box::new(error)
-                                        as gproxy_protocol::connection::TransportError),
-                                    None,
-                                ));
+                            if let Some(cap) = &capture {
+                                cap.save_detached(&translator.converter).await;
+                                if let Some(response) = &cap.response
+                                    && let Err(error) = response
+                                        .save(
+                                            &translator.converter,
+                                            cap.conversation_hint.as_deref(),
+                                            Some(&pump_key),
+                                        )
+                                        .await
+                                {
+                                    return Some((
+                                        Err(Box::new(error)
+                                            as gproxy_protocol::connection::TransportError),
+                                        None,
+                                    ));
+                                }
                             }
                             let mut out = Vec::new();
                             push_tool_call_chunks(
