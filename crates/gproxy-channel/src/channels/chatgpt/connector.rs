@@ -365,6 +365,82 @@ impl Api<'_> {
         Ok(value)
     }
 
+    /// Create the harness MCP connector, or adopt the existing same-account
+    /// connector when ChatGPT rejects the name as already taken. Connector
+    /// names are unique per account, so a rebuilt credential/state must reuse
+    /// the existing connector and its MCP path token rather than fail.
+    async fn create_or_adopt_connector(
+        &self,
+        name: &str,
+        url: &str,
+        server_url: &str,
+    ) -> Result<(String, String), UpstreamError> {
+        let payload = json!({
+            "name": name,
+            "mcp_url": url,
+            "description": "gproxy harness tools. Executes tools inside the connected agent harness and returns their results.",
+            "logo_url": null,
+            "authTypeOverride": "NONE",
+            "auth_request": {"supported_auth": [], "oauth_client_params": null},
+        });
+        match self
+            .send(Method::POST, "aip/connectors/mcp", payload)
+            .await
+        {
+            Ok(bytes) => {
+                let created: Value =
+                    serde_json::from_slice(&bytes).map_err(|_| invalid("invalid JSON"))?;
+                if !created["error"].is_null() {
+                    return Err(invalid("request rejected"));
+                }
+                let connector_id = created
+                    .pointer("/connector/id")
+                    .or_else(|| created.get("id"))
+                    .and_then(Value::as_str)
+                    .filter(|s| project::valid_id(s))
+                    .ok_or_else(|| invalid("missing connector id"))?
+                    .to_owned();
+                let token = url
+                    .strip_prefix(&format!("{server_url}/mcp/"))
+                    .unwrap_or_default()
+                    .to_owned();
+                Ok((connector_id, token))
+            }
+            Err(UpstreamError::UpstreamResponse { status, body })
+                if status == http::StatusCode::CONFLICT =>
+            {
+                let conflict: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                let Some(existing) = conflict
+                    .pointer("/detail/existing_connector_id")
+                    .and_then(Value::as_str)
+                    .filter(|s| project::valid_id(s))
+                else {
+                    return Err(UpstreamError::UpstreamResponse { status, body });
+                };
+                let details = self
+                    .json(
+                        Method::GET,
+                        &format!("aip/connectors/{existing}"),
+                        Value::Null,
+                    )
+                    .await?;
+                let prefix = format!("{}/mcp/", server_url.trim_end_matches('/'));
+                let Some(token) = details
+                    .get("base_url")
+                    .and_then(Value::as_str)
+                    .and_then(|base| base.strip_prefix(&prefix))
+                    .filter(|token| !token.is_empty() && !token.contains('/'))
+                else {
+                    return Err(invalid(
+                        "existing harness connector points at a different endpoint",
+                    ));
+                };
+                Ok((existing.to_owned(), token.to_owned()))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     /// Enable harness execution without ChatGPT's interactive tool approvals.
     /// Permission failures propagate: an unusable link must not be cached as ready.
     async fn allow_all_tools(&self, link_id: &str) -> Result<(), UpstreamError> {
@@ -830,7 +906,7 @@ pub(super) async fn resolve(
     }
     // Token first, then registration — so a first-turn creation probe
     // already sees this request's tools.
-    let token = match &cache.record {
+    let mut token = match &cache.record {
         Some(record) => record.token.clone(),
         None => {
             let configured = config.mcp_token.trim();
@@ -841,7 +917,7 @@ pub(super) async fn resolve(
             }
         }
     };
-    let (lease, pump) = bridge::claim_turn(&token, pump_key, result_ids, explicit_session)
+    let (mut lease, mut pump) = bridge::claim_turn(&token, pump_key, result_ids, explicit_session)
         .await
         .map_err(|message| UpstreamError::UpstreamResponse {
             status: http::StatusCode::TOO_MANY_REQUESTS,
@@ -935,6 +1011,7 @@ pub(super) async fn resolve(
                 record
             }
             None => {
+                let mut tunnel = None;
                 if cf_mode {
                     let account_id = creation!(cf.account_id());
                     let (tunnel_id, tunnel_token) = creation!(cf.ensure_tunnel(
@@ -949,71 +1026,50 @@ pub(super) async fn resolve(
                         token: tunnel_token.clone(),
                     })
                     .await;
-                    let url = format!("{server_url}/mcp/{token}");
-                    let created = creation!(api.json(
-                        Method::POST,
-                        "aip/connectors/mcp",
-                        json!({
-                            "name": name,
-                            "mcp_url": url,
-                            "description": "gproxy harness tools. Executes tools inside the connected agent harness and returns their results.",
-                            "logo_url": null,
-                            "authTypeOverride": "NONE",
-                            "auth_request": {"supported_auth": [], "oauth_client_params": null},
-                        }),
-                    ));
-                    let connector_id = created
-                        .pointer("/connector/id")
-                        .or_else(|| created.get("id"))
-                        .and_then(Value::as_str)
-                        .filter(|s| project::valid_id(s))
-                        .ok_or_else(|| invalid("missing connector id"))?
-                        .to_owned();
-                    let link_id = creation!(api.ensure_link(&connector_id, name));
-                    ConnectorRecord {
-                        connector_id,
-                        token: token.clone(),
-                        hint: None,
-                        link_id,
-                        tools_hash: tools_hash.clone(),
-                        cf_tunnel_id: Some(tunnel_id),
-                        cf_hostname: cf_host.clone(),
-                        cf_token: Some(tunnel_token),
-                        checked_ms: id::now_ms(),
-                    }
-                } else {
-                    let url = format!("{server_url}/mcp/{token}");
-                    let created = creation!(api.json(
-                        Method::POST,
-                        "aip/connectors/mcp",
-                        json!({
-                            "name": name,
-                            "mcp_url": url,
-                            "description": "gproxy harness tools. Executes tools inside the connected agent harness and returns their results.",
-                            "logo_url": null,
-                            "authTypeOverride": "NONE",
-                            "auth_request": {"supported_auth": [], "oauth_client_params": null},
-                        }),
-                    ));
-                    let connector_id = created
-                        .pointer("/connector/id")
-                        .or_else(|| created.get("id"))
-                        .and_then(Value::as_str)
-                        .filter(|s| project::valid_id(s))
-                        .ok_or_else(|| invalid("missing connector id"))?
-                        .to_owned();
-                    let link_id = creation!(api.ensure_link(&connector_id, name));
-                    ConnectorRecord {
-                        connector_id,
-                        token: token.clone(),
-                        hint: None,
-                        link_id,
-                        tools_hash: tools_hash.clone(),
-                        cf_tunnel_id: None,
-                        cf_hostname: None,
-                        cf_token: None,
-                        checked_ms: id::now_ms(),
-                    }
+                    tunnel = Some((tunnel_id, tunnel_token));
+                }
+                let url = format!("{server_url}/mcp/{token}");
+                let (connector_id, adopted_token) =
+                    creation!(api.create_or_adopt_connector(name, &url, &server_url));
+                if adopted_token != token {
+                    bridge::register_tools(&adopted_token, tools.clone()).await;
+                    drop(pump.take());
+                    drop(lease);
+                    let claimed =
+                        bridge::claim_turn(&adopted_token, pump_key, result_ids, explicit_session)
+                            .await
+                            .map_err(|message| UpstreamError::UpstreamResponse {
+                                status: http::StatusCode::TOO_MANY_REQUESTS,
+                                body: Bytes::from(
+                                    json!({"error": {
+                                        "type": "mcp_connector_busy", "message": message,
+                                    }})
+                                    .to_string(),
+                                ),
+                            })?;
+                    lease = claimed.0;
+                    pump = claimed.1;
+                    token = adopted_token;
+                }
+                let link_id = creation!(api.ensure_link(&connector_id, name));
+                let (cf_tunnel_id, cf_hostname, cf_token) = match tunnel {
+                    Some((tunnel_id, tunnel_token)) => (
+                        Some(tunnel_id),
+                        cf_host.clone(),
+                        Some(tunnel_token),
+                    ),
+                    None => (None, None, None),
+                };
+                ConnectorRecord {
+                    connector_id,
+                    token: token.clone(),
+                    hint: None,
+                    link_id,
+                    tools_hash: tools_hash.clone(),
+                    cf_tunnel_id,
+                    cf_hostname,
+                    cf_token,
+                    checked_ms: id::now_ms(),
                 }
             }
         };
