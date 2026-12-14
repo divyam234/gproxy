@@ -204,7 +204,7 @@ fn role(snapshot: &AppData, caller: &Caller, credentials: &BTreeSet<String>) -> 
     }
 }
 
-impl<C: BatchConnectionTrait + Send + Sync> App<C> {
+impl<C: BatchConnectionTrait + Send + Sync + 'static> App<C> {
     /// Call a vendor HTTP service. The channel's answer comes back as it is,
     /// streaming bodies and non-2xx included.
     ///
