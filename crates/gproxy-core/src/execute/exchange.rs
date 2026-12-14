@@ -448,6 +448,12 @@ impl OutboundClient for ObservedClient {
             let framing = response_framing(exchange.context.operation, &response.headers);
             let status = response.status;
             let headers = response.headers.clone();
+            tracing::warn!(
+                request_id = %exchange.context.attempt.request.request_id,
+                capture_id = %exchange.context.capture_id,
+                detached = self.cancellation_detached.load(Ordering::Acquire),
+                "observed body created"
+            );
             let body = observed_body(
                 exchange,
                 response.body,
@@ -465,6 +471,11 @@ impl OutboundClient for ObservedClient {
 
     fn detach_cancellation(&self) {
         self.cancellation_detached.store(true, Ordering::Release);
+        tracing::warn!(
+            request_id = %self.exchange.context.attempt.request.request_id,
+            capture_id = %self.exchange.context.capture_id,
+            "observed client cancellation detached"
+        );
     }
 
     fn connect<'b>(

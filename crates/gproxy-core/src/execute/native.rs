@@ -140,7 +140,10 @@ impl NativeCall {
         .endpoint(endpoint.as_deref());
         let result = tokio::select! {
             biased;
-            () = request.cancellation.cancelled() => Err(UpstreamError::Host("request cancelled".into())),
+            () = request.cancellation.cancelled() => {
+                tracing::warn!(request_id = %request.request_id, "native send cancelled");
+                Err(UpstreamError::Host("request cancelled".into()))
+            },
             result = crate::rt::timeout(timeout, binding.send(self.operation, wire)) =>
                 result.unwrap_or_else(|| Err(UpstreamError::Host("upstream operation deadline exceeded".into()))),
         };

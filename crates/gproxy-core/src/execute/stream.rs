@@ -115,7 +115,15 @@ async fn step(mut state: State) -> Option<(Result<Bytes, TransportError>, State)
         let cancellation = exchange.context.attempt.request.cancellation.clone();
         let next = tokio::select! {
             biased;
-            () = cancellation.cancelled(), if !detached => { exchange.set_reason(ResponseReason::Cancelled); Err(transport_error("request cancelled")) },
+            () = cancellation.cancelled(), if !detached => {
+                tracing::warn!(
+                    request_id = %exchange.context.attempt.request.request_id,
+                    capture_id = %exchange.context.capture_id,
+                    "observed stream cancelled"
+                );
+                exchange.set_reason(ResponseReason::Cancelled);
+                Err(transport_error("request cancelled"))
+            },
             next = crate::rt::timeout(exchange.limits.stream_idle, inner.next()) => match next {
                 Some(item) => Ok(item),
                 None => { exchange.set_reason(ResponseReason::Timeout); Err(transport_error("upstream stream idle timeout")) },
