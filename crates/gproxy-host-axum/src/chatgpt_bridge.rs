@@ -17,7 +17,7 @@ use axum::{
     extract::Path,
     http::StatusCode,
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::post,
 };
 use gproxy_channel::channels::chatgpt::{bridge, subagent};
 use gproxy_core::CredentialStatus;
@@ -32,7 +32,7 @@ use std::{
 };
 
 /// Routes for the MCP endpoint, mounted ahead of the data-plane fallback.
-pub fn routes<C>(state: HostState<C>) -> Router
+pub fn routes<C>(state: HostState<C>) -> Router<HostState<C>>
 where
     C: BatchConnectionTrait + Send + Sync + 'static,
 {
@@ -69,18 +69,26 @@ where
                         continue;
                     }
                     let provider_state = core.provider_channel_state(&provider.entity.id);
+                    let versions: HashMap<&str, _> = provider
+                        .credential_ids
+                        .iter()
+                        .filter_map(|credential_id| {
+                            let credential = snapshot.credentials.get(credential_id)?;
+                            if !credential.enabled {
+                                return None;
+                            }
+                            let version = credential.state.load();
+                            if version.status == CredentialStatus::Dead {
+                                return None;
+                            }
+                            Some((credential_id.as_str(), version))
+                        })
+                        .collect();
                     let mut accounts = HashMap::new();
-                    for credential_id in &provider.credential_ids {
-                        let Some(credential) = snapshot.credentials.get(credential_id) else {
+                    for (credential_id, version) in &versions {
+                        let Some(credential) = snapshot.credentials.get(*credential_id) else {
                             continue;
                         };
-                        if !credential.enabled {
-                            continue;
-                        }
-                        let version = credential.state.load();
-                        if version.status == CredentialStatus::Dead {
-                            continue;
-                        }
                         let view = CredentialView {
                             id: &credential.id,
                             provider_id: &credential.provider_id,
