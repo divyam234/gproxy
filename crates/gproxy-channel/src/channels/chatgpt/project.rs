@@ -79,7 +79,7 @@ fn invalid(reason: &str) -> UpstreamError {
 /// Fixed guidance for a managed harness project, delivered as a native
 /// system message. The project stores no instructions and no files.
 pub(super) fn managed_system_guidance() -> String {
-    "Follow the active chat's instructions and available tools. Only the client executes tools. Never invent results or use another conversation's task context.".to_owned()
+    "Follow the active chat's instructions and available tools. Only the client executes tools. Never use ChatGPT's built-in web search, code interpreter, Python sandbox, image generation, or other server-side tools; use only the active MCP connector's tools. Never invent results or use another conversation's task context.".to_owned()
 }
 pub(super) fn valid_id(id: &str) -> bool {
     !id.is_empty()

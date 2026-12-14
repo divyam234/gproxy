@@ -1038,6 +1038,31 @@ struct ElicitationCtx {
     effort: Option<String>,
 }
 
+/// Server-side tools that must not run inside a harness conversation. The
+/// harness is the tool executor; ChatGPT's Python/container tools are not part
+/// of its toolset and would bypass the MCP bridge.
+fn blocked_server_tool_from_add(value: &Value) -> Option<String> {
+    let wrap: InitialAddValue = serde_json::from_value(value.clone()).unwrap_or_default();
+    let msg = wrap
+        .message
+        .as_ref()
+        .or_else(|| value.get("author").map(|_| value))?;
+    let recipient = msg.get("recipient").and_then(Value::as_str);
+    let author_name = msg.pointer("/author/name").and_then(Value::as_str);
+    let content_type = msg.pointer("/content/content_type").and_then(Value::as_str);
+    let mut names = [recipient, author_name, content_type]
+        .into_iter()
+        .flatten()
+        .filter_map(|name| name.split('.').next())
+        .map(|name| name.trim().to_ascii_lowercase());
+    names.find(|name| {
+        name == "python"
+            || name.starts_with("python_")
+            || name == "container"
+            || name == "code_interpreter"
+    })
+}
+
 fn elicitation_from_add(
     value: &Value,
     conversation_id: &mut Option<String>,
@@ -1276,6 +1301,18 @@ fn wrap_elicitation(source: ByteStream, ctx: ElicitationCtx) -> ByteStream {
                         Event::Delta(delta) => {
                             for patch in &delta.patches {
                                 if patch.op == PatchKind::Add {
+                                    if state.ctx.plugin_scope.is_some()
+                                        && let Some(tool) =
+                                            blocked_server_tool_from_add(&patch.value)
+                                    {
+                                        return Some((
+                                            Err(Box::new(UpstreamError::InvalidResponse(format!(
+                                                "ChatGPT server-side tool `{tool}` is disabled for harness conversations; use the active MCP connector tools"
+                                            )))
+                                                as Box<dyn std::error::Error + Send + Sync>),
+                                            None,
+                                        ));
+                                    }
                                     if let Some(found) = elicitation_from_add(
                                         &patch.value,
                                         &mut state.conversation_id,
