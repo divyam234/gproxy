@@ -47,11 +47,13 @@ use std::{
 };
 
 const CACHE_TTL_MS: i64 = 300_000;
+const PLUGIN_CACHE_TTL_MS: i64 = 24 * 60 * 60 * 1000;
 const RECORD_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 const FAILURE_TTL_MS: i64 = 60 * 60 * 1000;
 const CF_API: &str = "https://api.cloudflare.com/client/v4";
 const DOMAIN_TTL_MS: i64 = 6 * 60 * 60 * 1000;
 static DOMAIN_CACHE: OnceLock<Mutex<HashMap<String, (String, i64)>>> = OnceLock::new();
+static PLUGIN_CACHE: OnceLock<Mutex<HashMap<String, (Vec<Value>, i64)>>> = OnceLock::new();
 
 pub(super) struct ResolvedConnector {
     pub hint: String,
@@ -253,14 +255,41 @@ impl PluginScope {
     }
 }
 
-/// Refresh for every harness turn, including cached/reused conversations:
-/// plugins connected since the previous turn must also be excluded.
+fn cached_plugin_inventory(key: &str) -> Option<Vec<Value>> {
+    let cache = PLUGIN_CACHE.get()?.lock().ok()?;
+    let (entries, fetched_ms) = cache.get(key)?;
+    (id::now_ms() - *fetched_ms < PLUGIN_CACHE_TTL_MS).then(|| entries.clone())
+}
+
+fn store_plugin_inventory(key: &str, entries: &[Value]) {
+    let cache = PLUGIN_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(mut cache) = cache.lock() {
+        let now = id::now_ms();
+        if cache.len() >= 256 {
+            cache.retain(|_, (_, at)| now - *at < PLUGIN_CACHE_TTL_MS);
+        }
+        cache.insert(key.to_owned(), (entries.to_vec(), now));
+    }
+}
+
+/// Resolve the per-conversation plugin scope from the installed inventory.
+/// The inventory is cached per account so ordinary turns do not list every
+/// plugin on each request; it refreshes at most once per day.
 pub(super) async fn plugin_scope(
     client: &dyn OutboundClient,
     auth: &Auth,
     base: &str,
+    account_hint: &str,
     hint: &str,
 ) -> Result<PluginScope, UpstreamError> {
+    let account = project::account_key(auth, account_hint);
+    let cache_key = request::message_hash(
+        "chatgpt-plugin-inventory",
+        &format!("{account}:{}", base.trim_end_matches('/')),
+    );
+    if let Some(entries) = cached_plugin_inventory(&cache_key) {
+        return PluginScope::from_inventory(&entries, hint);
+    }
     let api = Api { client, auth, base };
     let mut entries = Vec::new();
     let mut cursors = Vec::new();
@@ -278,7 +307,11 @@ pub(super) async fn plugin_scope(
             .as_object()
             .ok_or_else(|| invalid("missing plugin inventory pagination"))?;
         match pagination.get("next_page_token") {
-            Some(Value::Null) => return PluginScope::from_inventory(&entries, hint),
+            Some(Value::Null) => {
+                let scope = PluginScope::from_inventory(&entries, hint)?;
+                store_plugin_inventory(&cache_key, &entries);
+                return Ok(scope);
+            }
             Some(Value::String(cursor)) if !cursor.is_empty() && !cursors.contains(cursor) => {
                 path =
                     "ps/plugins/installed?limit=1000&includeExtensions=true&pageToken=".to_owned();
@@ -1188,8 +1221,15 @@ mod tests {
                 ])),
             };
             let auth = Auth::from_secret(&json!({"access_token":"test-token"})).unwrap();
-            let result =
-                plugin_scope(&client, &auth, "https://chatgpt.com", "plugin:asdk_app_omp").await;
+            let account = if repeated { "repeat-user" } else { "page-user" };
+            let result = plugin_scope(
+                &client,
+                &auth,
+                "https://chatgpt.com",
+                account,
+                "plugin:asdk_app_omp",
+            )
+            .await;
             if repeated {
                 assert!(result.is_err());
             } else {
@@ -1197,6 +1237,40 @@ mod tests {
             }
             assert!(client.replies.lock().unwrap().is_empty());
         }
+    }
+
+    #[tokio::test]
+    async fn plugin_inventory_is_cached_per_account() {
+        use http::StatusCode;
+
+        let client = LinkScript {
+            replies: Mutex::new(VecDeque::from([(
+                Method::GET,
+                "/backend-api/ps/plugins/installed?limit=1000&includeExtensions=true",
+                StatusCode::OK,
+                json!({
+                    "plugins":[
+                        {"id":"plugin_omp","connector_id":"asdk_app_omp"},
+                        {"id":"plugin_other","connector_id":"asdk_app_other"}
+                    ],
+                    "pagination":{"next_page_token":null}
+                }),
+            )])),
+        };
+        let auth = Auth::from_secret(&json!({"access_token":"test-token"})).unwrap();
+        for _ in 0..2 {
+            let scope = plugin_scope(
+                &client,
+                &auth,
+                "https://chatgpt.com",
+                "cached-user",
+                "plugin:asdk_app_omp",
+            )
+            .await
+            .unwrap();
+            assert_eq!(scope.disabled, vec!["plugin_other"]);
+        }
+        assert!(client.replies.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

@@ -443,7 +443,9 @@ async fn start_inner(
         ));
     }
     let plugin_scope = match mcp_hint.as_deref() {
-        Some(hint) => Some(connector::plugin_scope(&*client, &auth, &base, hint).await?),
+        Some(hint) => {
+            Some(connector::plugin_scope(&*client, &auth, &base, &account_hint, hint).await?)
+        }
         None => None,
     };
     if let Some(hint) = &mcp_hint
