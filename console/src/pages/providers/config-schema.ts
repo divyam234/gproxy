@@ -46,6 +46,7 @@ export function booleanDefault(name: string) {
   // effective value even while the config key itself is unset (and
   // therefore omitted on save, letting the backend default apply).
   return [
+    "forward_thinking",
     "usage_accounting",
     "normalize_service_tier",
     "synthesize_cli_identity",

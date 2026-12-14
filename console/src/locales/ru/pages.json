@@ -135,6 +135,7 @@
     "select": "Выберите провайдера"
   },
   "providerConfig": {
+    "forward_thinking": "Передавать блоки рассуждений",
     "account_type": "Тип аккаунта",
     "agent_intent": "Назначение агента",
     "allowed_headers": "Разрешённые заголовки",

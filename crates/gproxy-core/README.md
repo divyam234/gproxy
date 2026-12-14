@@ -89,8 +89,11 @@ without a stable session. Blocked and disallowed credentials remain excluded.
 There is no separate provider `session_affinity` switch.
 See [session identity and selection](../../design/session-identity.md).
 
-Thinking/reasoning blocks and signatures in request history are always forwarded.
-There is no provider switch that strips them before conversion and dispatch.
+Every channel exposes the provider config `forward_thinking` (default `true`).
+Set it to `false` to remove carried thinking/reasoning blocks and signatures from
+Claude, Responses (including WebSocket), Chat, and Gemini request history before
+conversion and upstream dispatch. Text and tool data are preserved, as are the
+controls that request thinking for the new response.
 
 ## Public API
 
