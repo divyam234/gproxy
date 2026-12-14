@@ -23,7 +23,7 @@ path = "src/main.rs"
 
 [features]
 # Every channel and native SQL driver; SQLite remains the default store.
-default = ["channels", "memory", "fs", "bundled-vocabulary", "embedded-console", "postgres", "mysql"]
+default = ["channels", "chatgpt", "memory", "fs", "bundled-vocabulary", "embedded-console", "postgres", "mysql"]
 
 # Omit for CI builds that do not carry the Web console.
 embedded-console = ["gproxy-host-axum/embedded-console"]

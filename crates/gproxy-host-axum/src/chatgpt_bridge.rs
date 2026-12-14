@@ -167,7 +167,7 @@ fn spawn_tunnel_manager() {
                         }
                     }
                 }
-                tokio::time::sleep(Duration::from_secs(15)).await;
+                tokio::time::sleep(Duration::from_secs(5)).await;
             }
         });
     });
