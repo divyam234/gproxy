@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { booleanDefault, chatgptMode, configPlaceholder, setConfigValue } from "@/pages/providers/config-schema"
+import { chatgptMode, configPlaceholder, setConfigValue } from "@/pages/providers/config-schema"
 import type { ConfigKey } from "@/generated/sdk"
 
 describe("provider configuration controls", () => {
