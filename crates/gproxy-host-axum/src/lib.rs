@@ -256,7 +256,7 @@ where
     // credential, so this sits ahead of the authenticated data-plane
     // fallback by design. Only in builds that compile the chatgpt channel.
     #[cfg(feature = "chatgpt-bridge")]
-    let router = router.merge(chatgpt_bridge::routes());
+    let router = router.merge(chatgpt_bridge::routes(state.clone()));
     router
         .fallback(ingress::handle::<C>)
         // Applied after the routes so it covers the fallback too. A body

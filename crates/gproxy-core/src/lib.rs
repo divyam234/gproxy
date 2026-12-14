@@ -70,7 +70,7 @@ use arc_swap::ArcSwap;
 use gproxy_cache::Cache;
 use gproxy_channel::ChannelRegistry;
 use gproxy_store::Store;
-use gproxy_upstream::UpstreamRegistry;
+use gproxy_upstream::{UpstreamRegistry, UpstreamState};
 use std::sync::Arc;
 
 /// Assembled engine dependencies, built through `CoreBuilder`. Construction
@@ -140,6 +140,7 @@ impl<C> Core<C> {
     pub fn channels(&self) -> &Arc<ChannelRegistry> {
         &self.channels
     }
+
     /// The registered upstream kinds that are not model channels.
     pub fn upstreams(&self) -> &Arc<UpstreamRegistry> {
         &self.upstreams
@@ -179,6 +180,32 @@ impl<C> Core<C> {
             upstreams: self.upstreams,
             data: self.data.into_inner(),
         }
+    }
+}
+
+impl<C: gproxy_seaorm::BatchConnectionTrait + Send + Sync + 'static> Core<C> {
+    /// Provider-scoped channel state for operational queues shared across the
+    /// provider's credentials.
+    pub fn provider_channel_state(&self, provider_id: &str) -> Arc<dyn UpstreamState> {
+        let limits = self.snapshot().limits.capability(None);
+        Arc::new(ScopedState::provider(
+            ProtocolState::new(self, limits),
+            provider_id,
+        ))
+    }
+
+    /// Credential-scoped channel state, the same scope a model turn receives.
+    pub fn credential_channel_state(
+        &self,
+        provider_id: &str,
+        credential_id: &str,
+    ) -> Arc<dyn UpstreamState> {
+        let limits = self.snapshot().limits.capability(None);
+        Arc::new(ScopedState::channel(
+            ProtocolState::new(self, limits),
+            provider_id,
+            credential_id,
+        ))
     }
 }
 

@@ -48,6 +48,7 @@ mod sentinel;
 mod sentinel_config;
 mod sse;
 mod sse_to_openai;
+pub mod subagent;
 mod turn;
 mod turnstile;
 
@@ -57,8 +58,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::channel::{
-    BaseChannel, ChannelCapabilities, ChannelDescriptor, HOST_CONFIG_KEYS, OperationContext,
-    Rejection, RejectionContext, RejectionKind,
+    BaseChannel, ChannelCapabilities, ChannelDescriptor, ChannelServices, HOST_CONFIG_KEYS,
+    OperationContext, Rejection, RejectionContext, RejectionKind, ServiceContext,
 };
 use gproxy_client::{Backend, ConnectionConfig, EmulationConfig};
 use gproxy_upstream::{
@@ -409,6 +410,19 @@ fn host_platform() -> &'static str {
     }
 }
 
+impl ChannelServices for ChatGpt {
+    fn routes(&self) -> &[crate::channel::ServiceRoute] {
+        subagent::service_routes()
+    }
+
+    fn call<'a>(
+        &'a self,
+        context: ServiceContext<'a>,
+    ) -> UpstreamFuture<'a, WireResponse<HttpBody>> {
+        subagent::service_call(context)
+    }
+}
+
 impl BaseChannel for ChatGpt {
     fn descriptor(&self) -> ChannelDescriptor {
         ChannelDescriptor {
@@ -452,6 +466,10 @@ impl BaseChannel for ChatGpt {
 
     fn local_operations(&self) -> &'static [Operation] {
         &[Operation::ListModels]
+    }
+
+    fn services(&self) -> Option<&dyn ChannelServices> {
+        Some(self)
     }
 
     fn native_dialects(&self, _provider: ProviderView<'_>, operation: Operation) -> Vec<Dialect> {
@@ -604,6 +622,8 @@ impl BaseChannel for ChatGpt {
                 expected_version,
                 hashes,
                 threads,
+                subagent: None,
+                bound_conversation: None,
             });
 
             let mut synthetic_body = json!({

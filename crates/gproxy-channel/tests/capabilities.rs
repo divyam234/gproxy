@@ -653,7 +653,9 @@ async fn cli_service_uses_assigned_client_and_keeps_response_streaming() {
                 accounts: &[],
                 caller: &caller,
                 view: ServiceView::Caller,
-                request: request()
+                request: request(),
+                state: std::sync::Arc::new(gproxy_upstream::NoState::default()),
+                account_states: Vec::new(),
             }
         )
         .await,
@@ -669,6 +671,8 @@ async fn cli_service_uses_assigned_client_and_keeps_response_streaming() {
             caller: &caller,
             view: ServiceView::Caller,
             request: request(),
+            state: std::sync::Arc::new(gproxy_upstream::NoState::default()),
+            account_states: Vec::new(),
         })
         .await
         .unwrap();
@@ -691,7 +695,9 @@ async fn cli_service_uses_assigned_client_and_keeps_response_streaming() {
                 accounts: &[],
                 caller: &caller,
                 view: ServiceView::Caller,
-                request: handshake
+                request: handshake,
+                state: std::sync::Arc::new(gproxy_upstream::NoState::default()),
+                account_states: Vec::new(),
             })
             .await,
         Err(UpstreamError::UnsupportedService)

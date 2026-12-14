@@ -11,6 +11,7 @@
 //! Stateless streamable HTTP: no server-initiated SSE stream (GET answers
 //! 405, which ChatGPT accepts for this shape).
 
+use crate::HostState;
 use axum::{
     Json, Router,
     extract::Path,
@@ -18,7 +19,10 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use gproxy_channel::channels::chatgpt::bridge;
+use gproxy_channel::channels::chatgpt::{bridge, subagent};
+use gproxy_core::CredentialStatus;
+use gproxy_seaorm::BatchConnectionTrait;
+use gproxy_upstream::{CredentialView, ProviderView};
 use serde_json::Value;
 use std::{
     collections::{HashMap, HashSet},
@@ -28,12 +32,91 @@ use std::{
 };
 
 /// Routes for the MCP endpoint, mounted ahead of the data-plane fallback.
-pub fn routes<S>() -> Router<S>
+pub fn routes<C>(state: HostState<C>) -> Router
 where
-    S: Clone + Send + Sync + 'static,
+    C: BatchConnectionTrait + Send + Sync + 'static,
 {
     spawn_tunnel_manager();
+    spawn_lifecycle_manager(state);
     Router::new().route("/mcp/{token}", post(mcp_post).get(mcp_get))
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX))
+        .unwrap_or(0)
+}
+
+/// Drain durable subagent-retirement receipts after their grace period.
+/// The worker only sees provider-wide operational state; it never reads
+/// prompts or transcript content.
+fn spawn_lifecycle_manager<C>(state: HostState<C>)
+where
+    C: BatchConnectionTrait + Send + Sync + 'static,
+{
+    static STARTED: Once = Once::new();
+    STARTED.call_once(|| {
+        tokio::spawn(async move {
+            loop {
+                let core = state.app().gproxy().core();
+                let snapshot = core.snapshot();
+                let now = now_ms();
+                for provider in snapshot.providers.values() {
+                    if provider.entity.channel != gproxy_channel::channels::chatgpt::ID
+                        || !provider.entity.enabled
+                    {
+                        continue;
+                    }
+                    let provider_state = core.provider_channel_state(&provider.entity.id);
+                    let mut accounts = HashMap::new();
+                    for credential_id in &provider.credential_ids {
+                        let Some(credential) = snapshot.credentials.get(credential_id) else {
+                            continue;
+                        };
+                        if !credential.enabled {
+                            continue;
+                        }
+                        let version = credential.state.load();
+                        if version.status == CredentialStatus::Dead {
+                            continue;
+                        }
+                        let view = CredentialView {
+                            id: &credential.id,
+                            provider_id: &credential.provider_id,
+                            auth_kind: &credential.auth_kind,
+                            secret: &version.secret,
+                            metadata: &version.metadata,
+                            version: version.version,
+                            expires_at_ms: version.expires_at_ms,
+                        };
+                        let account_state =
+                            core.credential_channel_state(&provider.entity.id, credential_id);
+                        accounts.insert(
+                            credential.id.clone(),
+                            subagent::CleanupAccount {
+                                client: credential.client.as_ref(),
+                                credential: view,
+                                state: account_state,
+                            },
+                        );
+                    }
+                    let view = ProviderView {
+                        id: &provider.entity.id,
+                        channel: &provider.entity.channel,
+                        base_url: provider.entity.base_url.as_deref(),
+                        config: &provider.effective_config,
+                    };
+                    if let Err(error) =
+                        subagent::process_due(view, &provider_state, &accounts, now).await
+                    {
+                        tracing::warn!(provider = %provider.entity.id, %error, "chatgpt subagent retirement cleanup failed");
+                    }
+                }
+                tokio::time::sleep(Duration::from_secs(30)).await;
+            }
+        });
+    });
 }
 
 /// Keep a `cloudflared tunnel run` process alive for every tunnel spec

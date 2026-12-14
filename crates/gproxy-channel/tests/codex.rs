@@ -843,6 +843,8 @@ fn context<'a>(
         caller,
         view,
         request,
+        state: std::sync::Arc::new(gproxy_upstream::NoState::default()),
+        account_states: Vec::new(),
     }
 }
 
@@ -1408,6 +1410,8 @@ async fn remote_control_is_credential_only() {
             headers: HeaderMap::new(),
             body: (),
         },
+        state: std::sync::Arc::new(gproxy_upstream::NoState::default()),
+        account_states: Vec::new(),
     };
     let rejected = services
         .connect(handshake(ServiceView::Pool))

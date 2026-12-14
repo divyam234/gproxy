@@ -872,9 +872,8 @@ pub(super) fn resolve_model_with_effort(
 fn effort_target(effort: &str) -> Option<&'static str> {
     match effort.trim().to_ascii_lowercase().as_str() {
         "medium" | "standard" => Some("standard"),
-        "high" | "xhigh" | "x-high" | "extra-high" | "max" | "ultra" | "extended" => {
-            Some("extended")
-        }
+        "high" | "xhigh" | "x-high" | "extra-high" | "max" | "ultra" | "persistent"
+        | "extended" => Some("extended"),
         _ => None,
     }
 }
@@ -1106,6 +1105,11 @@ mod tests {
             ),
             // Legacy default slug.
             ("gpt-5", Some("high"), ("gpt-5-thinking", Some("extended"))),
+            (
+                "gpt-6-2",
+                Some("persistent"),
+                ("gpt-6-2-thinking", Some("extended")),
+            ),
             ("", Some("high"), ("gpt-5-thinking", Some("extended"))),
             // No configurable efforts on these slugs: unchanged, none sent.
             ("gpt-6-t-mini", Some("high"), ("gpt-6-t-mini", None)),

@@ -419,6 +419,19 @@ impl<C> ScopedState<C> {
             },
         )
     }
+
+    /// Provider-scoped channel memory shared by every credential of that
+    /// provider. Used for provider-wide operational queues, never for secrets.
+    pub fn provider(state: ProtocolState<C>, provider_id: &str) -> Self {
+        Self::new(
+            state,
+            StateScope {
+                scope: "channel".to_owned(),
+                provider_id: provider_id.to_owned(),
+                conversation: None,
+            },
+        )
+    }
 }
 impl<C: BatchConnectionTrait + Send + Sync> UpstreamState for ScopedState<C> {
     fn get<'a>(

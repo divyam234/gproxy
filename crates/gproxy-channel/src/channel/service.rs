@@ -13,8 +13,11 @@
 
 use gproxy_protocol::{HttpBody, WireRequest, WireResponse, capability::UpstreamConnection};
 use http::Method;
+use std::sync::Arc;
 
-use gproxy_upstream::{CredentialContext, ServiceCaller, UpstreamError, UpstreamFuture};
+use gproxy_upstream::{
+    CredentialContext, ServiceCaller, UpstreamError, UpstreamFuture, UpstreamState,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(serde::Serialize, schemars::JsonSchema))]
@@ -197,6 +200,10 @@ pub struct ServiceContext<'a, B = HttpBody> {
     pub caller: &'a dyn ServiceCaller,
     pub view: ServiceView,
     pub request: WireRequest<B>,
+    /// Provider-wide operational state shared by all credentials.
+    pub state: Arc<dyn UpstreamState>,
+    /// Credential-scoped channel state aligned with [`Self::accounts`].
+    pub account_states: Vec<Arc<dyn UpstreamState>>,
 }
 
 impl<'a, B> ServiceContext<'a, B> {

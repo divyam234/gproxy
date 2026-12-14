@@ -406,7 +406,7 @@ struct Selected {
     usable: Vec<(Arc<CredentialData>, Arc<CredentialVersion>)>,
 }
 
-impl<C: BatchConnectionTrait + Send + Sync> Core<C> {
+impl<C: BatchConnectionTrait + Send + Sync + 'static> Core<C> {
     /// The usable credentials of the target and the one this call runs with:
     /// under `Credential(id)` the named one; otherwise the first live one.
     /// Services are account plumbing and ignore generation cooldowns and quota
@@ -539,6 +539,7 @@ impl<C: BatchConnectionTrait + Send + Sync> Core<C> {
             .await?;
         let caller = TargetCaller::new(self, &request);
         let provider = request.target.provider.view();
+        let provider_id = request.target.provider.entity.id.clone();
         let accounts = selected
             .usable
             .iter()
@@ -548,6 +549,12 @@ impl<C: BatchConnectionTrait + Send + Sync> Core<C> {
                 client: credential.client.as_ref(),
             })
             .collect::<Vec<_>>();
+        let account_states = selected
+            .usable
+            .iter()
+            .map(|(credential, _)| self.credential_channel_state(&provider_id, &credential.id))
+            .collect::<Vec<_>>();
+        let state = self.provider_channel_state(&provider_id);
         services
             .call(ServiceContext {
                 account: accounts[selected.index],
@@ -555,6 +562,8 @@ impl<C: BatchConnectionTrait + Send + Sync> Core<C> {
                 caller: &caller,
                 view: request.view.clone(),
                 request: request.request,
+                state,
+                account_states,
             })
             .await
             .map_err(CoreError::Channel)
@@ -599,6 +608,7 @@ impl<C: BatchConnectionTrait + Send + Sync> Core<C> {
             .await?;
         let caller = TargetCaller::new(self, &request);
         let provider = request.target.provider.view();
+        let provider_id = request.target.provider.entity.id.clone();
         let accounts = selected
             .usable
             .iter()
@@ -608,6 +618,12 @@ impl<C: BatchConnectionTrait + Send + Sync> Core<C> {
                 client: credential.websocket_client.as_ref(),
             })
             .collect::<Vec<_>>();
+        let account_states = selected
+            .usable
+            .iter()
+            .map(|(credential, _)| self.credential_channel_state(&provider_id, &credential.id))
+            .collect::<Vec<_>>();
+        let state = self.provider_channel_state(&provider_id);
         services
             .connect(ServiceContext {
                 account: accounts[selected.index],
@@ -615,6 +631,8 @@ impl<C: BatchConnectionTrait + Send + Sync> Core<C> {
                 caller: &caller,
                 view: request.view.clone(),
                 request: request.request,
+                state,
+                account_states,
             })
             .await
             .map_err(CoreError::Channel)

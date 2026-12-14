@@ -23,6 +23,7 @@ use super::{
     sentinel::{self as sentinel, SentinelTokens},
     sse::{Event, InitialAddValue, PatchKind, SseDecoder},
     sse_to_openai::SseToOpenAi,
+    subagent,
 };
 use crate::OutboundClient;
 use crate::channel::{OperationContext, read_body};
@@ -155,9 +156,32 @@ pub(super) struct ThreadCapture {
     /// keep their own; the finished turn's thread replaces its prior
     /// entry at the front, capped at 8).
     pub(super) threads: Vec<request::ThreadState>,
+    /// OMP subagent identity attached to this turn, when present.
+    pub(super) subagent: Option<super::subagent::BindingTarget>,
+    /// Last conversation ID whose subagent binding was persisted.
+    pub(super) bound_conversation: Option<String>,
 }
 
 impl ThreadCapture {
+    async fn save_binding(&mut self, converter: &SseToOpenAi) {
+        let (Some(target), Some(conversation)) =
+            (self.subagent.clone(), converter.conversation_id())
+        else {
+            return;
+        };
+        if self.bound_conversation.as_deref() == Some(conversation) {
+            return;
+        }
+        if super::subagent::record_binding(&self.state, &target, conversation, id::now_ms())
+            .await
+            .is_ok()
+        {
+            self.bound_conversation = Some(conversation.to_owned());
+        } else {
+            eprintln!("chatgpt: could not persist subagent conversation binding");
+        }
+    }
+
     async fn save(&self, converter: &SseToOpenAi) -> bool {
         // Native Responses owns explicit parent links, not the heuristic
         // Chat session cache or a duplicated transcript.
@@ -332,6 +356,14 @@ async fn start_inner(
         None => None,
     };
     let temporary_chat = project_id.is_none() && config.temporary();
+    let subagent_target =
+        subagent::parse_identity(&parsed, &context.request.headers).map(|identity| {
+            subagent::BindingTarget {
+                identity,
+                credential_id: context.credential.id.to_owned(),
+                project_id: project_id.clone(),
+            }
+        });
     // The managed project is a conversation container only. Its fixed
     // guidance is delivered as a native system message on the first turn,
     // never stored in the project's instruction field.
@@ -531,6 +563,8 @@ async fn start_inner(
         expected_version: stored_version.clone(),
         hashes: incoming_hashes.clone(),
         threads: stored_threads.clone(),
+        subagent: subagent_target,
+        bound_conversation: None,
     });
 
     // Continuation of a detached MCP turn: a previous leg ended with
@@ -1494,6 +1528,9 @@ fn translate_stream(
                                 pump.record(client_id.clone(), call.id.clone()).await;
                                 client_calls.push((client_id, call.clone()));
                             }
+                            if let Some(cap) = &mut capture {
+                                cap.save_binding(&translator.converter).await;
+                            }
                             if let Some(cap) = &capture
                                 && let Some(response) = &cap.response
                                 && let Err(error) = response
@@ -1543,6 +1580,9 @@ fn translate_stream(
                         Some(Ok(chunk)) => {
                             let mut out = Vec::new();
                             translator.push(&chunk, &mut out);
+                            if let Some(cap) = &mut capture {
+                                cap.save_binding(&translator.converter).await;
+                            }
                             if translator.converter.finished()
                                 && let Some(cap) = &capture
                                 && let Some(response) = &cap.response
@@ -1590,7 +1630,8 @@ fn translate_stream(
                                     None,
                                 ));
                             }
-                            if let Some(cap) = capture {
+                            if let Some(mut cap) = capture {
+                                cap.save_binding(&translator.converter).await;
                                 if let Some(response) = &cap.response {
                                     if !translator.converter.finished() {
                                         return Some((
